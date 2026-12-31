@@ -7,6 +7,6 @@ PRODUCT_MAKEFILES := \
     $(LOCAL_DIR)/twrp_eqe.mk
 
 COMMON_LUNCH_CHOICES := \
-    twrp_eqe-user \
-    twrp_eqe-userdebug \
-    twrp_eqe-eng
+    twrp_eqe-ap2a-user \
+    twrp_eqe-ap2a-userdebug \
+    twrp_eqe-ap2a-eng

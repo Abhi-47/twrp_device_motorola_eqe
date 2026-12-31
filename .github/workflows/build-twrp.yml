@@ -72,16 +72,28 @@ jobs:
 
       - name: Sync TWRP 14.1 source
         run: |
+          export GIT_TERMINAL_PROMPT=0
           mkdir -p "$RUNNER_TEMP/twrp"
           cd "$RUNNER_TEMP/twrp"
           repo init --depth=1 \
             -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git \
             -b twrp-14.1 \
             --no-clone-bundle
-          if ! repo sync -c --force-sync --no-tags --no-clone-bundle -j"$(nproc)"; then
+          # Background heartbeat so GitHub Actions shows live progress during non-TTY repo sync
+          (
+            while true; do
+              sleep 30
+              echo "[sync heartbeat $(date -u +%H:%M:%S)] total=$(du -sh . 2>/dev/null | cut -f1) repo=$(du -sh .repo 2>/dev/null | cut -f1) free=$(df -h / | awk 'NR==2{print $4}')"
+            done
+          ) &
+          HB_PID=$!
+          trap 'kill $HB_PID 2>/dev/null || true' EXIT
+          if ! repo sync -c --force-sync --no-tags --no-clone-bundle --fail-fast -j"$(nproc)"; then
             echo "Initial repo sync failed, retrying with -j4..."
             repo sync -c --force-sync --no-tags --no-clone-bundle -j4
           fi
+          kill "$HB_PID" 2>/dev/null || true
+          trap - EXIT
           echo "=== Disk after sync (with .repo) ==="
           df -h
           echo "Removing .repo to maximize free disk space for build..."
@@ -108,14 +120,39 @@ jobs:
           export LC_ALL=C
           set +e
           source build/envsetup.sh
-          lunch twrp_eqe-eng
+          set -e
+          echo "=== Available release configs ==="
+          ls -la build/release/build_config/ 2>/dev/null || true
+          RELEASE=""
+          for cand in ap2a ap1a trunk_staging uq1a; do
+            if [ -f "build/release/build_config/${cand}.scl" ] || [ -f "build/release/build_config/${cand}.textproto" ]; then
+              RELEASE="$cand"
+              break
+            fi
+          done
+          if [ -z "$RELEASE" ] && [ -d build/release/build_config ]; then
+            FIRST_CFG=$(ls build/release/build_config/ 2>/dev/null | head -n1 || true)
+            RELEASE="${FIRST_CFG%.*}"
+          fi
+          if [ -n "$RELEASE" ]; then
+            LUNCH_TARGET="twrp_eqe-${RELEASE}-eng"
+          else
+            LUNCH_TARGET="twrp_eqe-eng"
+          fi
+          echo "Selected lunch target: $LUNCH_TARGET"
+          set +e
+          lunch "$LUNCH_TARGET"
           LUNCH_RC=$?
           set -e
           if [ "$LUNCH_RC" -ne 0 ]; then
-            echo "::error::lunch twrp_eqe-eng failed with exit code $LUNCH_RC"
+            echo "::error::lunch $LUNCH_TARGET failed with exit code $LUNCH_RC"
             exit "$LUNCH_RC"
           fi
-          mka -j"$(nproc)" recoveryimage
+          if command -v mka >/dev/null 2>&1; then
+            mka recoveryimage
+          else
+            m -j"$(nproc)" recoveryimage
+          fi
           echo "=== Disk after build ==="
           df -h
 

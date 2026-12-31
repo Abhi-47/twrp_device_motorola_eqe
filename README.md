@@ -15,7 +15,7 @@ Push to `main` or manually trigger **Build TWRP 14.1 (eqe)** under the **Actions
 
 1. Syncs `minimal-manifest-twrp/platform_manifest_twrp_aosp` (`twrp-14.1`, `--depth=1`).
 2. Copies this repo into `device/motorola/eqe`.
-3. Builds `lunch twrp_eqe-eng && mka recoveryimage` with `ALLOW_MISSING_DEPENDENCIES=true`.
+3. Builds `lunch twrp_eqe-ap2a-eng && mka recoveryimage` (auto-detecting the release config from `build/release/build_config/`) with `ALLOW_MISSING_DEPENDENCIES=true`.
 4. Verifies the output `recovery.img` header (`ANDROID!`, `hdr_ver=4`, `kernel_sz=0`, `<= 134217728` bytes), LZ4 ramdisk contents, executable bits, and shared library dependencies (non-fatal audit).
 5. Uploads `recovery.img` and `recovery.img.sha256` as workflow artifacts and publishes a GitHub prerelease.
 
@@ -27,7 +27,7 @@ repo sync -c --force-sync --no-tags --no-clone-bundle -j$(nproc)
 git clone https://github.com/Abhi-47/twrp_device_motorola_eqe.git device/motorola/eqe
 export ALLOW_MISSING_DEPENDENCIES=true
 source build/envsetup.sh
-lunch twrp_eqe-eng
+lunch twrp_eqe-ap2a-eng
 mka recoveryimage
 ```
 
