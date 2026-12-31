@@ -11,8 +11,22 @@ permissions:
   contents: write
 
 jobs:
+  test-tree:
+    name: Test device tree and workflow
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout device tree
+        uses: actions/checkout@v4
+
+      - name: Run device tree pre-flight tests
+        run: |
+          python3 -c "import yaml" 2>/dev/null || python3 -m pip install --quiet pyyaml
+          python3 scripts/test_tree.py
+
   build:
     name: Build recovery.img
+    needs: test-tree
     runs-on: ubuntu-22.04
     timeout-minutes: 360
 
@@ -114,7 +128,7 @@ jobs:
         run: |
           DEST="$RUNNER_TEMP/twrp/device/motorola/eqe"
           mkdir -p "$DEST"
-          rsync -a --exclude='.git' --exclude='.github' "$GITHUB_WORKSPACE/" "$DEST/"
+          rsync -a --exclude='.git' --exclude='.github' --exclude='scripts' "$GITHUB_WORKSPACE/" "$DEST/"
           echo "=== Verify executable modes in staged tree ==="
           ls -la "$DEST/recovery/root/system/bin/prepdecrypt.sh"
           ls -la "$DEST/recovery/root/system/bin/set_permissive.sh"
