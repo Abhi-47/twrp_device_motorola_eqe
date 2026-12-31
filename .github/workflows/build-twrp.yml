@@ -153,13 +153,57 @@ jobs:
           txt = p.read_text()
           new = txt.replace('android.system.keystore2-V1-ndk.so', 'android.system.keystore2-V4-ndk.so')
           new = new.replace('android.hardware.security.keymint-V1-ndk.so', 'android.hardware.security.keymint-V3-ndk.so')
+          anchor = 'RECOVERY_LIBRARY_SOURCE_FILES += $(TARGET_OUT_SHARED_LIBRARIES)/android.hardware.boot@1.2.so'
+          extra = (
+              anchor
+              + '\nRECOVERY_LIBRARY_SOURCE_FILES += $(TARGET_OUT_SHARED_LIBRARIES)/libboot_control_client.so'
+              + '\nRECOVERY_LIBRARY_SOURCE_FILES += $(TARGET_OUT_SHARED_LIBRARIES)/android.hardware.boot-V1-ndk.so'
+          )
+          assert anchor in new, f'Anchor not found in {p}'
+          if 'libboot_control_client.so' not in new:
+              new = new.replace(anchor, extra, 1)
           if new != txt:
               p.write_text(new)
               print(f"PATCHED {p}")
           else:
               print(f"UNCHANGED {p}")
           PY
-          grep -nE 'keystore2-V|keymint-V' bootable/recovery/prebuilt/Android.mk || true
+          grep -nE 'keystore2-V|keymint-V|libboot_control_client|boot-V1-ndk' bootable/recovery/prebuilt/Android.mk || true
+
+          echo "=== Add missing libvold transitive link libs in libtar/Android.mk and Android.mk ==="
+          python3 - <<'PY'
+          import pathlib
+
+          def replace_once(path, old, new, label):
+              txt = path.read_text()
+              if new in txt and old not in txt:
+                  print(f"SKIP (already patched) {path}: {label}")
+                  return
+              assert old in txt, f"Patch target not found in {path}: {label}"
+              assert txt.count(old) == 1, f"Expected 1 occurrence in {path} for {label}, found {txt.count(old)}"
+              path.write_text(txt.replace(old, new, 1))
+              print(f"PATCHED {path}: {label}")
+
+          replace_once(
+              pathlib.Path('bootable/recovery/libtar/Android.mk'),
+              '    LOCAL_STATIC_LIBRARIES += libvold libscrypt_static\n'
+              '    LOCAL_SHARED_LIBRARIES +=  \\\n',
+              '    LOCAL_STATIC_LIBRARIES += libvold libscrypt_static libasync_safe\n'
+              '    LOCAL_SHARED_LIBRARIES +=  \\\n'
+              '        libboot_control_client \\\n'
+              '        libsysutils \\\n',
+              'libvold link deps (libasync_safe, libboot_control_client, libsysutils)',
+          )
+
+          replace_once(
+              pathlib.Path('bootable/recovery/Android.mk'),
+              'LOCAL_STATIC_LIBRARIES += libguitwrp libvold\n'
+              'LOCAL_SHARED_LIBRARIES += libz libc libcutils libstdc++ libtar libblkid libminuitwrp libmtdutils libtwadbbu\n',
+              'LOCAL_STATIC_LIBRARIES += libguitwrp libvold libasync_safe\n'
+              'LOCAL_SHARED_LIBRARIES += libz libc libcutils libstdc++ libtar libblkid libminuitwrp libmtdutils libtwadbbu libsysutils\n',
+              'libvold link deps (libasync_safe, libsysutils)',
+          )
+          PY
 
           echo "=== Port TeamWin b45786cb (dynamic fscrypt_policy union) to system/vold (android-14.1) ==="
           python3 - <<'PY'
