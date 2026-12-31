@@ -203,6 +203,172 @@ jobs:
               'LOCAL_SHARED_LIBRARIES += libz libc libcutils libstdc++ libtar libblkid libminuitwrp libmtdutils libtwadbbu libsysutils\n',
               'libvold link deps (libasync_safe, libsysutils)',
           )
+
+          replace_once(
+              pathlib.Path('bootable/recovery/Android.mk'),
+              '    LOCAL_STATIC_LIBRARIES += libkeymint_support\n',
+              '    LOCAL_STATIC_LIBRARIES += libkeymint_support libdm libscrypt_static libvold_binder android.hardware.health.storage@1.0 android.hardware.health.storage-V1-ndk\n'
+              '    LOCAL_SHARED_LIBRARIES += libgsi liblogwrap libhardware_legacy libincfs libext4_utils libfscrypttwrp libchrome libhwbinder libkeymaster4support libkeymaster4_1support libkeymaster_messages libkeystore-attestation-application-id android.hardware.keymaster@3.0 android.hardware.keymaster@4.0 android.hardware.keymaster@4.1 android.hardware.confirmationui@1.0 android.security.apc-ndk android.hardware.security.keymint-V3-ndk android.hardware.boot-V1-ndk libcrypto_utils libext2_uuid\n',
+              'libvold FBE/MetadataCrypt transitive link deps in recovery binary',
+          )
+          PY
+
+          echo "=== Remove dead legacy FDE cryptfs_* calls in bootable/recovery (removed in A14 system/vold) ==="
+          python3 - <<'PY'
+          import pathlib
+
+          def dedent4(s):
+              return '\n'.join(l[4:] if l.startswith('    ') else l for l in s.splitlines())
+
+          def replace_once(path, old, new, label):
+              txt = path.read_text()
+              if new in txt and old not in txt:
+                  print(f"SKIP (already patched) {path}: {label}")
+                  return
+              assert old in txt, f"Patch target not found in {path}: {label}"
+              assert txt.count(old) == 1, f"Expected 1 occurrence in {path} for {label}, found {txt.count(old)}"
+              path.write_text(txt.replace(old, new, 1))
+              print(f"PATCHED {path}: {label}")
+
+          pm = pathlib.Path('bootable/recovery/partitionmanager.cpp')
+          replace_once(
+              pm,
+              dedent4("""\
+              \t\t} else {
+              \t\t\tLOGINFO("FBE setup failed. Trying FDE...\\n");
+              \t\t\tSet_Crypto_State();
+              \t\t\tSet_Crypto_Type("block");
+              \t\t\tint password_type = cryptfs_get_password_type();
+              \t\t\tif (password_type == CRYPT_TYPE_DEFAULT) {
+              \t\t\t\tLOGINFO("Device is encrypted with the default password, attempting to decrypt.\\n");
+              \t\t\t\tif (Decrypt_Device("default_password") == 0) {
+              \t\t\t\t\tgui_msg("decrypt_success=Successfully decrypted with default password.");
+              \t\t\t\t\tDataManager::SetValue(TW_IS_ENCRYPTED, 0);
+              \t\t\t\t} else {
+              \t\t\t\t\tgui_err("unable_to_decrypt=Unable to decrypt with default password.");
+              \t\t\t\t}
+              \t\t\t} else {
+              \t\t\t\tDataManager::SetValue("TW_CRYPTO_TYPE", password_type);
+              \t\t\t\tDataManager::SetValue("tw_crypto_pwtype_0", password_type);
+              \t\t\t}
+              \t\t}"""),
+              dedent4("""\
+              \t\t} else {
+              \t\t\tLOGERR("FBE setup failed; legacy FDE is not supported in Android 14.\\n");
+              \t\t}"""),
+              'remove FDE fallback in Decrypt_Data',
+          )
+
+          replace_once(
+              pm,
+              dedent4("""\
+              int TWPartitionManager::Decrypt_Device(string Password, int user_id) {
+              #ifdef TW_INCLUDE_CRYPTO
+              \tchar crypto_blkdev[PROPERTY_VALUE_MAX];
+              \tstd::vector<TWPartition*>::iterator iter;"""),
+              dedent4("""\
+              int TWPartitionManager::Decrypt_Device(string Password, int user_id) {
+              #ifdef TW_INCLUDE_CRYPTO
+              \tstd::vector<TWPartition*>::iterator iter;"""),
+              'drop unused crypto_blkdev in Decrypt_Device',
+          )
+
+          replace_once(
+              pm,
+              dedent4("""\
+              \tint pwret = -1;
+              \tpid_t pid = fork();
+              \tif (pid < 0) {
+              \t\tLOGERR("fork failed\\n");
+              \t\treturn -1;
+              \t} else if (pid == 0) {
+              \t\t// Child process
+              \t\tchar cPassword[255];
+              \t\tstrcpy(cPassword, Password.c_str());
+              \t\tint ret = cryptfs_check_passwd(cPassword);
+              \t\texit(ret);
+              \t} else {
+              \t\t// Parent
+              \t\tint status;
+              \t\tif (TWFunc::Wait_For_Child_Timeout(pid, &status, "Decrypt", 30))
+              \t\t\tpwret = -1;
+              \t\telse
+              \t\t\tpwret = WEXITSTATUS(status) ? -1 : 0;
+              \t}
+
+              \t// Unmount any partitions that were needed for decrypt
+              \tfor (iter = Partitions.begin(); iter != Partitions.end(); iter++) {
+              \t\tif ((*iter)->Mount_To_Decrypt) {
+              \t\t\t(*iter)->UnMount(false);
+              \t\t}
+              \t}
+              \tproperty_set("twrp.mount_to_decrypt", "0");
+
+              \tif (pwret != 0) {
+              \t\tgui_err("fail_decrypt=Failed to decrypt data.");
+              \t\treturn -1;
+              \t}
+
+              \tproperty_get("ro.crypto.fs_crypto_blkdev", crypto_blkdev, "error");
+              \tif (strcmp(crypto_blkdev, "error") == 0) {
+              \t\tLOGERR("Error retrieving decrypted data block device.\\n");
+              \t} else {
+              \t\tPost_Decrypt(crypto_blkdev);
+              \t}
+              \treturn 0;"""),
+              dedent4("""\
+              \t// Unmount any partitions that were needed for decrypt
+              \tfor (iter = Partitions.begin(); iter != Partitions.end(); iter++) {
+              \t\tif ((*iter)->Mount_To_Decrypt) {
+              \t\t\t(*iter)->UnMount(false);
+              \t\t}
+              \t}
+              \tproperty_set("twrp.mount_to_decrypt", "0");
+
+              \tLOGERR("Legacy FDE decryption is not supported in Android 14.\\n");
+              \tgui_err("fail_decrypt=Failed to decrypt data.");
+              \treturn -1;"""),
+              'remove cryptfs_check_passwd FDE path in Decrypt_Device',
+          )
+
+          part = pathlib.Path('bootable/recovery/partition.cpp')
+          replace_once(
+              part,
+              dedent4("""\
+              \t\t\tif (Key_Directory.empty()) {
+              \t\t\t\tset_partition_data(Use_Original_Path ? Original_Path.c_str() : Actual_Block_Device.c_str(), Crypto_Key_Location.c_str());
+              \t\t\t\tif (cryptfs_check_footer() == 0) {
+              \t\t\t\t\tIs_Encrypted = true;
+              \t\t\t\t\tIs_Decrypted = false;
+              \t\t\t\t\tCan_Be_Mounted = false;
+              \t\t\t\t\tCurrent_File_System = "emmc";
+              \t\t\t\t\tSetup_Image();
+              \t\t\t\t\tDataManager::SetValue(TW_CRYPTO_PWTYPE, cryptfs_get_password_type());
+              \t\t\t\t\tDataManager::SetValue("tw_crypto_pwtype_0", cryptfs_get_password_type());
+              \t\t\t\t\tDataManager::SetValue(TW_CRYPTO_PASSWORD, "");
+              \t\t\t\t\tDataManager::SetValue("tw_crypto_display", "");
+              \t\t\t\t\tif (datamedia)
+              \t\t\t\t\t\tSetup_Data_Media();
+              \t\t\t\t} else {
+              \t\t\t\t\tgui_err("mount_data_footer=Could not mount /data and unable to find crypto footer.");
+              \t\t\t\t}"""),
+              dedent4("""\
+              \t\t\tif (Key_Directory.empty()) {
+              \t\t\t\tgui_err("mount_data_footer=Could not mount /data and unable to find crypto footer.");"""),
+              'remove FDE footer check in TWPartition::Mount',
+          )
+
+          replace_once(
+              part,
+              dedent4("""\
+              \tif (Is_Decrypted && !Decrypted_Block_Device.empty()) {
+              \t\tif (delete_crypto_blk_dev((char*)("userdata")) != 0) {
+              \t\t\tLOGERR("Error deleting crypto block device, continuing anyway.\\n");
+              \t\t}
+              \t}"""),
+              '',
+              'remove FDE delete_crypto_blk_dev in TWPartition::Format',
+          )
           PY
 
           echo "=== Port TeamWin b45786cb (dynamic fscrypt_policy union) to system/vold (android-14.1) ==="
