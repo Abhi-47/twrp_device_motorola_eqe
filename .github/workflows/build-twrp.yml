@@ -105,10 +105,10 @@ jobs:
       - name: Restore ccache
         uses: actions/cache/restore@v4
         with:
-          path: ~/.ccache
-          key: ccache-twrp-14.1-eqe-${{ github.run_id }}
+          path: ${{ runner.temp }}/twrp/out/.ccache
+          key: ccache2-twrp-14.1-eqe-${{ github.run_id }}
           restore-keys: |
-            ccache-twrp-14.1-eqe-
+            ccache2-twrp-14.1-eqe-
 
       - name: Stage device tree and patch twrp-14.1 recovery makefiles
         run: |
@@ -152,8 +152,10 @@ jobs:
           export ALLOW_MISSING_DEPENDENCIES=true
           export USE_CCACHE=1
           export CCACHE_EXEC=/usr/bin/ccache
-          export CCACHE_DIR="$HOME/.ccache"
-          mkdir -p "$CCACHE_DIR"
+          export CCACHE_DIR="$RUNNER_TEMP/twrp/out/.ccache"
+          export CCACHE_TEMPDIR="/tmp/ccache_tmp"
+          export CCACHE_BASEDIR="$RUNNER_TEMP/twrp"
+          mkdir -p "$CCACHE_DIR" "$CCACHE_TEMPDIR"
           ccache -M 4G
           ccache -z || true
           export LC_ALL=C
@@ -202,8 +204,8 @@ jobs:
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
-          path: ~/.ccache
-          key: ccache-twrp-14.1-eqe-${{ github.run_id }}
+          path: ${{ runner.temp }}/twrp/out/.ccache
+          key: ccache2-twrp-14.1-eqe-${{ github.run_id }}
 
       - name: Verify recovery.img header, ramdisk, and shared libs
         run: |
