@@ -1090,14 +1090,18 @@ jobs:
           assert 'start keymint-qti' in qdec, "start keymint-qti missing from init.recovery.qcom_decrypt.rc"
           assert 'init.recovery.services.qcom_decrypt.rc' not in qdec, "Stale import still present in init.recovery.qcom_decrypt.rc"
 
-          # Non-fatal audit of NEEDED shared libraries for vendor binaries
+          # Non-fatal audit of NEEDED shared libraries for vendor and core recovery ELFs
           print("=== Non-fatal NEEDED library audit ===")
-          lib_dirs = ['vendor/lib64', 'vendor/lib64/hw', 'system/lib64', 'system/lib64/hw', 'vendor/lib64/vndk-sp']
           avail = set()
           for k in entries:
               if k.endswith('.so'):
                   avail.add(os.path.basename(k))
-          for bin_path in sorted(k for k in entries if k.startswith('vendor/bin/') and entries[k][1][:4] == b'\x7fELF'):
+          targets = sorted(
+              k for k in entries
+              if (k.startswith('vendor/bin/') or k in ('system/bin/recovery', 'system/lib64/libtar.so'))
+              and entries[k][1][:4] == b'\x7fELF'
+          )
+          for bin_path in targets:
               with tempfile.NamedTemporaryFile(delete=False) as tf:
                   tf.write(entries[bin_path][1])
                   tname = tf.name
