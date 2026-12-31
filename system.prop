@@ -1,0 +1,28 @@
+# Device & Platform
+ro.product.device=eqe
+ro.board.platform=crow
+ro.hardware=qcom
+ro.boot.dynamic_partitions=true
+ro.boot.bootdevice=1d84000.ufshc
+ro.virtual_ab.enabled=true
+
+# Crypto / FBEv2
+ro.crypto.volume.filenames_mode=aes-256-cts
+ro.crypto.volume.metadata.method=dm-default-key
+ro.crypto.dm_default_key.options_format.version=2
+ro.crypto.allow_encrypt_override=true
+ro.build.version.release=99.87.36
+ro.build.version.release_or_codename=99.87.36
+ro.build.version.release_or_preview_display=14
+ro.build.version.security_patch=2099-12-31
+ro.vendor.build.security_patch=2099-12-31
+
+# Gatekeeper / Keymint / Weaver
+vendor.gatekeeper.disable_spu=true
+persist.sys.usb.config=adb,mtp
+
+# Graphics / Display
+ro.sf.lcd_density=450
+debug.sf.hw=1
+debug.egl.hw=1
+ro.recovery.ui.pixel_format=RGBX_8888

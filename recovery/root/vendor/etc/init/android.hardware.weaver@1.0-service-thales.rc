@@ -1,0 +1,9 @@
+on property:vendor.eqe.ese.omapi_ready=true
+    start weaver_hal_service
+
+service weaver_hal_service /vendor/bin/hw/android.hardware.weaver@1.0-service-thales
+    disabled
+    user root
+    group root
+    interface android.hardware.weaver@1.0::IWeaver default
+    seclabel u:r:recovery:s0

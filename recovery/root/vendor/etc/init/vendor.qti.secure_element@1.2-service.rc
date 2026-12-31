@@ -1,0 +1,9 @@
+on property:ro.vendor.hw.nfc=ese_st && property:vendor.eqe.ese.power_hal_ready=true
+    start secureelement-hal_1_2
+
+service secureelement-hal_1_2 /vendor/bin/hw/vendor.qti.secure_element@1.2-service
+    class hal
+    user system
+    group system
+    disabled
+    seclabel u:r:recovery:s0

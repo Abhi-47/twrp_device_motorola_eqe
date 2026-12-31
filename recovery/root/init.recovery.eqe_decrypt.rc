@@ -1,0 +1,35 @@
+service keymint-qti /vendor/bin/hw/android.hardware.security.keymint-service-qti
+    override
+    disabled
+    user root
+    group root
+    setenv LD_LIBRARY_PATH /vendor/lib64:/vendor/lib64/hw:/vendor/lib:/system/lib64:/system/lib:/sbin
+    seclabel u:r:recovery:s0
+
+service qseecomd /vendor/bin/qseecomd
+    override
+    disabled
+    oneshot
+    user root
+    group root drmrpc
+    setenv LD_LIBRARY_PATH /vendor/lib64:/vendor/lib:/system/lib64:/system/lib:/sbin
+    seclabel u:r:recovery:s0
+
+service weaver-aidl-probe /vendor/bin/weaver-aidl-probe
+    disabled
+    oneshot
+    user root
+    group root
+    interface aidl android.hardware.weaver.IWeaver/default
+    seclabel u:r:recovery:s0
+
+on property:vendor.sys.listeners.registered=true
+    start weaver-aidl-probe
+
+service gatekeeper-1-0-qti /vendor/bin/hw/android.hardware.gatekeeper@1.0-service-qti
+    override
+    disabled
+    user root
+    group root
+    setenv LD_LIBRARY_PATH /vendor/lib64:/vendor/lib64/hw:/vendor/lib:/system/lib64:/system/lib:/sbin
+    seclabel u:r:recovery:s0

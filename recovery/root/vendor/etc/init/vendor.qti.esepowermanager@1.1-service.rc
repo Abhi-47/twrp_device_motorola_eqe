@@ -1,0 +1,15 @@
+#
+# Copyright (c) 2017-2018, 2020 Qualcomm Technologies, Inc.
+# All Rights Reserved.
+# Confidential and Proprietary - Qualcomm Technologies, Inc.
+#
+
+on property:ro.vendor.hw.nfc=ese_st && property:vendor.eqe.ese.power_node_ready=true && property:vendor.sys.listeners.registered=true
+    start qti_esepowermanager_service_1_1
+
+service qti_esepowermanager_service_1_1 /vendor/bin/hw/vendor.qti.esepowermanager@1.1-service
+    class hal
+    user system
+    group nfc system
+    disabled
+    seclabel u:r:recovery:s0

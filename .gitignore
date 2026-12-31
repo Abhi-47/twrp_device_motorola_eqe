@@ -1,0 +1,4 @@
+.exec_files.json
+__pycache__/
+*.bak
+*.log

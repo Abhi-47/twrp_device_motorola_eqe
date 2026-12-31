@@ -1,0 +1,66 @@
+#
+# SPDX-FileCopyrightText: 2026 The TWRP Open Source Project
+# SPDX-License-Identifier: Apache-2.0
+#
+
+LOCAL_PATH := device/motorola/eqe
+
+# A/B / Virtual A/B
+ENABLE_VIRTUAL_AB := true
+$(call inherit-product, $(SRC_TARGET_DIR)/product/virtual_ab_ota/launch_with_vendor_ramdisk.mk)
+
+AB_OTA_UPDATER := true
+AB_OTA_PARTITIONS += \
+    boot \
+    dtbo \
+    init_boot \
+    product \
+    recovery \
+    system \
+    system_dlkm \
+    system_ext \
+    vbmeta \
+    vbmeta_system \
+    vendor \
+    vendor_boot \
+    vendor_dlkm
+
+# Boot control HAL (uses prebuilt eqe android.hardware.boot@1.0-impl-1.2-qti.so + libboot_control_qti.so)
+PRODUCT_PACKAGES += \
+    android.hardware.boot@1.2-service
+
+# Dynamic partitions
+PRODUCT_USE_DYNAMIC_PARTITIONS := true
+
+# Fastbootd
+PRODUCT_PACKAGES += \
+    android.hardware.fastboot@1.1-impl-mock \
+    fastbootd
+
+# Update engine sideload
+PRODUCT_PACKAGES += \
+    update_engine_sideload \
+    otapreopt_script \
+    checkpoint_gc
+
+# Soong namespaces
+PRODUCT_SOONG_NAMESPACES += \
+    $(LOCAL_PATH)
+
+# Shipping API level
+PRODUCT_SHIPPING_API_LEVEL := 34
+
+# Recovery fstab
+TARGET_RECOVERY_FSTAB := $(LOCAL_PATH)/recovery/root/system/etc/recovery.fstab
+
+# Extra libraries needed by eqe crypto / touch / health HALs
+TARGET_RECOVERY_DEVICE_MODULES += \
+    libexpat \
+    libion \
+    libxml2 \
+    libhidlbase \
+    libhidltransport \
+    libhwbinder \
+    libvintf \
+    libkeymaster4support \
+    android.hardware.vibrator-V2-ndk

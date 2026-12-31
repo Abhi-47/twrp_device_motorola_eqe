@@ -1,0 +1,282 @@
+name: Build TWRP 14.1 (eqe)
+
+on:
+  push:
+    branches: [ main ]
+    paths-ignore:
+      - 'README.md'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build recovery.img
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Free disk space
+        run: |
+          echo "=== Disk before cleanup ==="
+          df -h
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost \
+            /usr/local/share/powershell \
+            /usr/local/graalvm \
+            /usr/local/.ghcup \
+            /usr/share/swift \
+            /opt/az
+          docker image prune -a -f || true
+          sudo apt-get clean
+          echo "=== Disk after cleanup ==="
+          df -h
+          echo "=== Memory ==="
+          free -h
+
+      - name: Configure swap
+        run: |
+          SWAP_FILE="/swapfile"
+          if [ ! -f "$SWAP_FILE" ]; then
+            sudo fallocate -l 8G "$SWAP_FILE" || sudo dd if=/dev/zero of="$SWAP_FILE" bs=1M count=8192 status=none
+            sudo chmod 600 "$SWAP_FILE"
+            sudo mkswap "$SWAP_FILE"
+            sudo swapon "$SWAP_FILE"
+          fi
+          free -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential cpio curl flex g++-multilib gcc-multilib \
+            git git-lfs gnupg gperf lib32ncurses5-dev lib32readline-dev \
+            lib32z1-dev libelf-dev liblz4-tool libncurses5 libncurses5-dev \
+            libsdl1.2-dev libssl-dev libxml2 libxml2-utils lz4 lzop python3 \
+            python3-pip rsync schedtool squashfs-tools xsltproc zip zlib1g-dev \
+            binutils ca-certificates
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o "$HOME/.local/bin/repo"
+          chmod +x "$HOME/.local/bin/repo"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Checkout device tree
+        uses: actions/checkout@v4
+
+      - name: Sync TWRP 14.1 source
+        run: |
+          mkdir -p "$RUNNER_TEMP/twrp"
+          cd "$RUNNER_TEMP/twrp"
+          repo init --depth=1 \
+            -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git \
+            -b twrp-14.1 \
+            --no-clone-bundle
+          if ! repo sync -c --force-sync --no-tags --no-clone-bundle -j"$(nproc)"; then
+            echo "Initial repo sync failed, retrying with -j4..."
+            repo sync -c --force-sync --no-tags --no-clone-bundle -j4
+          fi
+          echo "=== Disk after sync (with .repo) ==="
+          df -h
+          echo "Removing .repo to maximize free disk space for build..."
+          rm -rf .repo
+          echo "=== Disk after removing .repo ==="
+          df -h
+
+      - name: Stage device tree
+        run: |
+          DEST="$RUNNER_TEMP/twrp/device/motorola/eqe"
+          mkdir -p "$DEST"
+          rsync -a --exclude='.git' --exclude='.github' "$GITHUB_WORKSPACE/" "$DEST/"
+          echo "=== Verify executable modes in staged tree ==="
+          ls -la "$DEST/recovery/root/system/bin/prepdecrypt.sh"
+          ls -la "$DEST/recovery/root/system/bin/set_permissive.sh"
+          ls -la "$DEST/recovery/root/vendor/bin/"
+          ls -la "$DEST/recovery/root/vendor/bin/hw/"
+
+      - name: Build recoveryimage
+        run: |
+          cd "$RUNNER_TEMP/twrp"
+          export ALLOW_MISSING_DEPENDENCIES=true
+          export USE_CCACHE=0
+          export LC_ALL=C
+          set +e
+          source build/envsetup.sh
+          lunch twrp_eqe-eng
+          LUNCH_RC=$?
+          set -e
+          if [ "$LUNCH_RC" -ne 0 ]; then
+            echo "::error::lunch twrp_eqe-eng failed with exit code $LUNCH_RC"
+            exit "$LUNCH_RC"
+          fi
+          mka -j"$(nproc)" recoveryimage
+          echo "=== Disk after build ==="
+          df -h
+
+      - name: Verify recovery.img header, ramdisk, and shared libs
+        run: |
+          IMG="$RUNNER_TEMP/twrp/out/target/product/eqe/recovery.img"
+          ROOT_OUT="$RUNNER_TEMP/twrp/out/target/product/eqe/recovery/root"
+          test -f "$IMG"
+          ls -lh "$IMG"
+
+          python3 - "$IMG" <<'PY'
+          import os, struct, subprocess, sys, tempfile
+
+          img_path = sys.argv[1]
+          data = open(img_path, 'rb').read()
+          size = len(data)
+          max_size = 134217728
+          print(f"recovery.img size: {size} bytes ({size / (1024*1024):.2f} MiB) / max {max_size}")
+          assert size <= max_size, f"recovery.img exceeds 128 MiB limit: {size}"
+
+          magic = data[:8]
+          kernel_sz, ramdisk_sz, os_version, hdr_sz = struct.unpack('<IIII', data[8:24])
+          hdr_ver = struct.unpack('<I', data[40:44])[0]
+          os_ver_str = f"{(os_version>>25)&0x7f}.{(os_version>>18)&0x7f}.{(os_version>>11)&0x7f}"
+          patch_lvl = f"{2000 + ((os_version>>4)&0x7f)}-{(os_version&0xf):02d}"
+          print(f"magic={magic!r} hdr_ver={hdr_ver} hdr_sz={hdr_sz} kernel_sz={kernel_sz} ramdisk_sz={ramdisk_sz} os_ver={os_ver_str} patch={patch_lvl}")
+          assert magic == b'ANDROID!', f"Bad magic: {magic!r}"
+          assert hdr_ver == 4, f"Expected header v4, got {hdr_ver}"
+          assert kernel_sz == 0, f"Expected kernel_sz=0 (ramdisk-only GKI), got {kernel_sz}"
+          assert ramdisk_sz > 0, "ramdisk_sz is 0!"
+
+          page = 4096
+          rd_off = ((hdr_sz + page - 1) // page) * page
+          rd_bytes = data[rd_off:rd_off + ramdisk_sz]
+          print(f"ramdisk offset={rd_off} magic={rd_bytes[:4].hex()}")
+
+          cpio_bytes = subprocess.run(['lz4', '-d', '-c'], input=rd_bytes, stdout=subprocess.PIPE, check=True).stdout
+          print(f"decompressed cpio size: {len(cpio_bytes)} bytes")
+
+          entries = {}
+          pos = 0
+          while pos + 110 <= len(cpio_bytes):
+              cmagic = cpio_bytes[pos:pos+6]
+              assert cmagic in (b'070701', b'070702'), f"Bad cpio magic at {pos}: {cmagic!r}"
+              mode = int(cpio_bytes[pos+14:pos+22], 16)
+              filesize = int(cpio_bytes[pos+54:pos+62], 16)
+              namesize = int(cpio_bytes[pos+94:pos+102], 16)
+              name = cpio_bytes[pos+110:pos+110+namesize-1].decode('utf-8', 'replace')
+              data_start = (pos + 110 + namesize + 3) & ~3
+              next_pos = (data_start + filesize + 3) & ~3
+              if name == 'TRAILER!!!':
+                  break
+              entries[name] = (mode, cpio_bytes[data_start:data_start+filesize])
+              pos = next_pos
+
+          print(f"total cpio entries: {len(entries)}")
+          required = [
+              'init.recovery.eqe_decrypt.rc',
+              'init.recovery.qcom_decrypt.rc',
+              'init.recovery.qcom_decrypt.fbe.rc',
+              'vendor/bin/hw/android.hardware.gatekeeper@1.0-service-qti',
+              'vendor/bin/hw/android.hardware.security.keymint-service-qti',
+              'vendor/bin/hw/android.hardware.health-service.qti',
+              'vendor/bin/weaver-aidl-probe',
+              'vendor/bin/qseecomd',
+              'vendor/bin/runatboot.sh',
+              'vendor/lib64/hw/android.hardware.boot@1.0-impl-1.2-qti.so',
+              'vendor/lib64/libboot_control_qti.so',
+              'vendor_dlkm/lib/modules/goodix_brl_mmi.ko',
+              'system/etc/recovery.fstab',
+              'system/etc/twrp.flags',
+              'system/bin/prepdecrypt.sh',
+          ]
+          missing = [r for r in required if r not in entries]
+          assert not missing, f"Missing required ramdisk entries: {missing}"
+
+          exec_check = [
+              'vendor/bin/hw/android.hardware.gatekeeper@1.0-service-qti',
+              'vendor/bin/hw/android.hardware.security.keymint-service-qti',
+              'vendor/bin/weaver-aidl-probe',
+              'vendor/bin/qseecomd',
+              'vendor/bin/runatboot.sh',
+              'system/bin/prepdecrypt.sh',
+              'system/bin/set_permissive.sh',
+          ]
+          bad_mode = []
+          for path in exec_check:
+              mode = entries[path][0]
+              if (mode & 0o111) == 0:
+                  bad_mode.append(f"{path} ({oct(mode)})")
+          assert not bad_mode, f"Non-executable binaries/scripts in ramdisk: {bad_mode}"
+
+          fstab = entries['system/etc/recovery.fstab'][1].decode('utf-8', 'replace')
+          assert 'my_product' in fstab, "my_product missing from system/etc/recovery.fstab"
+
+          prep = entries['system/bin/prepdecrypt.sh'][1].decode('utf-8', 'replace')
+          assert '/dev/block/mapper/vendor' in prep, "Patched mapper lookup missing from prepdecrypt.sh"
+          assert '"$venpatchlevel" = "$venpatchlevel_device"' in prep, "venpatchlevel_device fix missing from prepdecrypt.sh"
+
+          # Verify keymint-qti trigger is present and not overwritten
+          qdec = entries['init.recovery.qcom_decrypt.rc'][1].decode('utf-8', 'replace')
+          assert 'start keymint-qti' in qdec, "start keymint-qti missing from init.recovery.qcom_decrypt.rc"
+          assert 'init.recovery.services.qcom_decrypt.rc' not in qdec, "Stale import still present in init.recovery.qcom_decrypt.rc"
+
+          # Non-fatal audit of NEEDED shared libraries for vendor binaries
+          print("=== Non-fatal NEEDED library audit ===")
+          lib_dirs = ['vendor/lib64', 'vendor/lib64/hw', 'system/lib64', 'system/lib64/hw', 'vendor/lib64/vndk-sp']
+          avail = set()
+          for k in entries:
+              if k.endswith('.so'):
+                  avail.add(os.path.basename(k))
+          for bin_path in sorted(k for k in entries if k.startswith('vendor/bin/') and entries[k][1][:4] == b'\x7fELF'):
+              with tempfile.NamedTemporaryFile(delete=False) as tf:
+                  tf.write(entries[bin_path][1])
+                  tname = tf.name
+              try:
+                  out = subprocess.run(['readelf', '-d', tname], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
+                  needed = []
+                  for line in out.splitlines():
+                      if '(NEEDED)' in line and '[' in line and ']' in line:
+                          lib = line.split('[', 1)[1].split(']', 1)[0]
+                          if lib not in avail:
+                              needed.append(lib)
+                  if needed:
+                      print(f"WARN {bin_path}: missing from ramdisk: {needed}")
+                  else:
+                      print(f"OK   {bin_path}")
+              finally:
+                  os.unlink(tname)
+
+          print("ALL RECOVERY IMAGE CHECKS PASSED")
+          PY
+
+          mkdir -p "$GITHUB_WORKSPACE/out-artifacts"
+          cp "$IMG" "$GITHUB_WORKSPACE/out-artifacts/recovery.img"
+          (cd "$GITHUB_WORKSPACE/out-artifacts" && sha256sum recovery.img > recovery.img.sha256)
+          cat "$GITHUB_WORKSPACE/out-artifacts/recovery.img.sha256"
+
+      - name: Upload recovery.img artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: twrp-14.1-eqe-recovery
+          path: |
+            out-artifacts/recovery.img
+            out-artifacts/recovery.img.sha256
+          retention-days: 30
+
+      - name: Publish prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: twrp-14.1-${{ github.run_number }}
+          name: TWRP 14.1 eqe (build ${{ github.run_number }})
+          prerelease: true
+          generate_release_notes: false
+          body: |
+            Automated **TWRP 14.1** recovery build for **Motorola Edge 50 Pro (`eqe`)**.
+
+            - Commit: `${{ github.sha }}`
+            - Manifest: `minimal-manifest-twrp/platform_manifest_twrp_aosp` (`twrp-14.1`)
+            - CI checks: GKI header v4 (`kernel_sz=0`), size `<= 128 MiB`, LZ4 ramdisk contents, executable permissions, `my_product` fstab entry, patched `prepdecrypt.sh`, and `start keymint-qti`.
+            - **Note:** Untested on device by CI. Back up your stock `recovery_a`/`recovery_b` before flashing.
+          files: |
+            out-artifacts/recovery.img
+            out-artifacts/recovery.img.sha256

@@ -1,0 +1,13 @@
+on property:vendor.eqe.ese.power_node_ready=true && property:vendor.sys.listeners.registered=true && property:init.svc.vendor.ssgtzd=running
+    start se_omapi_hidl
+
+service se_omapi_hidl /system/bin/se_omapi_hidl
+    class hal
+    user root
+    group root
+    disabled
+    restart_period 5
+    interface aidl android.se.omapi.ISecureElementService/default
+    seclabel u:r:recovery:s0
+    onrestart setprop vendor.eqe.ese.omapi_ready false
+    onrestart setprop vendor.eqe.ese.power_hal_ready false
