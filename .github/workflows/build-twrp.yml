@@ -146,6 +146,578 @@ jobs:
           # Also check if libtar/Android.mk + Android.mk match vold's V4-ndk
           grep -n 'keystore2-V\|security\.' bootable/recovery/Android.mk bootable/recovery/libtar/Android.mk || true
 
+          echo "=== Align prebuilt/Android.mk keystore2/keymint NDK versions with android-14.1 ==="
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('bootable/recovery/prebuilt/Android.mk')
+          txt = p.read_text()
+          new = txt.replace('android.system.keystore2-V1-ndk.so', 'android.system.keystore2-V4-ndk.so')
+          new = new.replace('android.hardware.security.keymint-V1-ndk.so', 'android.hardware.security.keymint-V3-ndk.so')
+          if new != txt:
+              p.write_text(new)
+              print(f"PATCHED {p}")
+          else:
+              print(f"UNCHANGED {p}")
+          PY
+          grep -nE 'keystore2-V|keymint-V' bootable/recovery/prebuilt/Android.mk || true
+
+          echo "=== Port TeamWin b45786cb (dynamic fscrypt_policy union) to system/vold (android-14.1) ==="
+          python3 - <<'PY'
+          import pathlib
+
+          def replace_once(path, old, new, label):
+              txt = path.read_text()
+              if new in txt and old not in txt:
+                  print(f"SKIP (already patched) {path}: {label}")
+                  return
+              assert old in txt, f"Patch target not found in {path}: {label}"
+              count = txt.count(old)
+              assert count == 1, f"Expected 1 occurrence in {path} for {label}, found {count}"
+              path.write_text(txt.replace(old, new, 1))
+              print(f"PATCHED {path}: {label}")
+
+          # 1. system/vold/fscrypt_policy.h
+          h = pathlib.Path('system/vold/fscrypt_policy.h')
+          h_txt = h.read_text()
+          if 'typedef union fscrypt_policy' not in h_txt:
+              h_new = """/*
+           * Copyright (C) 2016 The Android Open Source Project
+           *
+           * Licensed under the Apache License, Version 2.0 (the "License");
+           * you may not use this file except in compliance with the License.
+           * You may obtain a copy of the License at
+           *
+           *      http://www.apache.org/licenses/LICENSE-2.0
+           *
+           * Unless required by applicable law or agreed to in writing, software
+           * distributed under the License is distributed on an "AS IS" BASIS,
+           * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+           * See the License for the specific language governing permissions and
+           * limitations under the License.
+           */
+
+          #ifndef _FS_CRYPT_H_
+          #define _FS_CRYPT_H_
+
+          #include <sys/cdefs.h>
+          #include <stdbool.h>
+          #include <stdint.h>
+          #include <cutils/multiuser.h>
+          #include <linux/fs.h>
+
+          __BEGIN_DECLS
+
+          #define FS_KEY_DESCRIPTOR_SIZE_HEX (2 * FS_KEY_DESCRIPTOR_SIZE + 1)
+          #define FSCRYPT_KEY_IDENTIFIER_SIZE_HEX ((2 * FSCRYPT_KEY_IDENTIFIER_SIZE) + 1)
+
+          #define USER_CE_FSCRYPT_POLICY           "CE"
+          #define USER_DE_FSCRYPT_POLICY           "DE"
+          #define SYSTEM_DE_FSCRYPT_POLICY         "DK"
+
+          #define SYSTEM_DE_KEY                     "DK"
+          #define USER_CE_KEY                       "C"
+          #define USER_DE_KEY                       "D"
+
+          /* modes not supported by upstream kernel, so not in <linux/fs.h> */
+          #define FS_ENCRYPTION_MODE_AES_256_HEH      126
+          #define FS_ENCRYPTION_MODE_PRIVATE          127
+
+          /* new definition, not yet in Bionic's <linux/fs.h> */
+          #ifndef FS_ENCRYPTION_MODE_ADIANTUM
+          #define FS_ENCRYPTION_MODE_ADIANTUM         9
+          #endif
+
+          /* new definition, not yet in Bionic's <linux/fs.h> */
+          #ifndef FS_POLICY_FLAG_DIRECT_KEY
+          #define FS_POLICY_FLAG_DIRECT_KEY           0x4
+          #endif
+
+          #define HEX_LOOKUP "0123456789abcdef"
+
+          bool fscrypt_set_mode();
+
+          #undef fscrypt_policy
+          typedef union fscrypt_policy {
+          \tuint8_t version;
+          \tstruct fscrypt_policy_v1 v1;
+          \tstruct fscrypt_policy_v2 v2;
+          } fscrypt_policy;
+
+          bool lookup_ref_key(fscrypt_policy *fep, uint8_t* policy_type);
+
+          bool lookup_ref_tar(fscrypt_policy *fep, uint8_t *policy);
+
+          bool fscrypt_policy_get_struct(const char *directory, fscrypt_policy *fep);
+
+          bool fscrypt_policy_set_struct(const char *directory, fscrypt_policy *fep);
+
+          void bytes_to_hex(const uint8_t *bytes, size_t num_bytes, char *hex);
+
+          uint8_t* get_policy_descriptor(fscrypt_policy* fep);
+
+          void* get_policy(const fscrypt_policy* fep);
+
+          uint8_t get_policy_size(fscrypt_policy* fep, bool hex);
+
+          int fscrypt_policy_size(const fscrypt_policy *policy);
+
+          void get_policy_content(fscrypt_policy* fep, char* content);
+          __END_DECLS
+
+          #endif // _FS_CRYPT_H_
+          """
+              import textwrap
+              h.write_text(textwrap.dedent(h_new))
+              print(f"PATCHED {h}")
+
+          # 2. system/vold/fscrypt_policy.cpp
+          cpp = pathlib.Path('system/vold/fscrypt_policy.cpp')
+          old_cpp_funcs = """#ifdef USE_FSCRYPT_POLICY_V1
+          extern "C" bool fscrypt_policy_set_struct(const char *directory, const struct fscrypt_policy_v1 *fep) {
+          #else
+          extern "C" bool fscrypt_policy_set_struct(const char *directory, const struct fscrypt_policy_v2 *fep) {
+          #endif
+              int fd = open(directory, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+              if (fd == -1) {
+                  printf("failed to open %s\\n", directory);
+                  PLOG(ERROR) << "Failed to open directory " << directory;
+                  return false;
+              }
+              if (ioctl(fd, FS_IOC_SET_ENCRYPTION_POLICY, fep)) {
+                  PLOG(ERROR) << "Failed to set encryption policy for " << directory;
+                  close(fd);
+                  return false;
+              }
+              close(fd);
+              return true;
+          }
+
+          #ifdef USE_FSCRYPT_POLICY_V1
+          extern "C" bool fscrypt_policy_get_struct(const char *directory, struct fscrypt_policy_v1 *fep) {
+          #else
+          extern "C" bool fscrypt_policy_get_struct(const char *directory, struct fscrypt_policy_v2 *fep) {
+          #endif
+              int fd = open(directory, O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+              if (fd == -1) {
+                  PLOG(ERROR) << "Failed to open directory " << directory;
+                  return false;
+              }
+          #ifdef USE_FSCRYPT_POLICY_V1
+              memset(fep, 0, sizeof(fscrypt_policy_v1));
+          #else
+              memset(fep, 0, sizeof(fscrypt_policy_v2));
+          #endif
+              struct fscrypt_get_policy_ex_arg ex_policy = {0};
+
+              ex_policy.policy_size = sizeof(ex_policy.policy);
+              if (ioctl(fd, FS_IOC_GET_ENCRYPTION_POLICY_EX, &ex_policy) != 0) {
+                  PLOG(ERROR) << "Failed to get encryption policy for " << directory;
+                  close(fd);
+                  return false;
+              }
+          #ifdef USE_FSCRYPT_POLICY_V1
+                  memcpy(fep, &ex_policy.policy.v1, sizeof(ex_policy.policy.v1));
+          #else
+                  memcpy(fep, &ex_policy.policy.v2, sizeof(ex_policy.policy.v2));
+          #endif
+              close(fd);
+              return true;
+          }"""
+          new_cpp_funcs = """extern "C" bool fscrypt_policy_set_struct(const char *directory, fscrypt_policy *fep) {
+              int fd = open(directory, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+              if (fd == -1) {
+                  printf("failed to open %s\\n", directory);
+                  PLOG(ERROR) << "Failed to open directory " << directory;
+                  return false;
+              }
+              if (ioctl(fd, FS_IOC_SET_ENCRYPTION_POLICY, get_policy(fep))) {
+                  PLOG(ERROR) << "Failed to set encryption policy for " << directory;
+                  close(fd);
+                  return false;
+              }
+              close(fd);
+              return true;
+          }
+
+          extern "C" bool fscrypt_policy_get_struct(const char *directory, fscrypt_policy *fep) {
+              int fd = open(directory, O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+              if (fd == -1) {
+                  PLOG(ERROR) << "Failed to open directory " << directory;
+                  return false;
+              }
+              memset(fep, 0, sizeof(fscrypt_policy));
+              struct fscrypt_get_policy_ex_arg ex_policy = {0};
+
+              ex_policy.policy_size = sizeof(ex_policy.policy);
+              if (ioctl(fd, FS_IOC_GET_ENCRYPTION_POLICY_EX, &ex_policy) != 0) {
+                  if (ioctl(fd, FS_IOC_GET_ENCRYPTION_POLICY, &ex_policy.policy.v1) != 0) {
+                      PLOG(ERROR) << "Failed to get encryption policy for " << directory;
+                      close(fd);
+                      return false;
+                  }
+              }
+              memcpy(fep, &ex_policy.policy, sizeof(ex_policy.policy));
+              close(fd);
+              return true;
+          }
+
+          extern "C" uint8_t* get_policy_descriptor(fscrypt_policy* fep) {
+          \tif (!fep) return NULL;
+          \tswitch(fep->version) {
+          \t\tcase FSCRYPT_POLICY_V1:
+          \t\t\treturn fep->v1.master_key_descriptor;
+          \t\tcase FSCRYPT_POLICY_V2:
+          \t\t\treturn fep->v2.master_key_identifier;
+          \t\tdefault:
+          \t\t\treturn NULL;
+          \t}
+          }
+
+          extern "C" uint8_t get_policy_size(fscrypt_policy* fep, bool hex) {
+          \tif (!fep) return 0;
+          \tswitch(fep->version) {
+          \t\tcase FSCRYPT_POLICY_V1:
+          \t\t\treturn hex ? FS_KEY_DESCRIPTOR_SIZE_HEX : FSCRYPT_KEY_DESCRIPTOR_SIZE;
+          \t\tcase FSCRYPT_POLICY_V2:
+          \t\t\treturn hex ? FSCRYPT_KEY_IDENTIFIER_SIZE_HEX : FSCRYPT_KEY_IDENTIFIER_SIZE;
+          \t}
+          \treturn 0;
+          }
+
+          extern "C" void* get_policy(const fscrypt_policy *fep) {
+          \tif (!fep) return NULL;
+          \tswitch(fep->version) {
+          \t\tcase FSCRYPT_POLICY_V1:
+          \t\t\treturn (void*)&(fep->v1);
+          \t\tcase FSCRYPT_POLICY_V2:
+          \t\t\treturn (void*)&(fep->v2);
+          \t}
+          \treturn NULL;
+          }
+
+          extern "C" int fscrypt_policy_size(const fscrypt_policy *fep) {
+          \tswitch (fep->version) {
+          \t\tcase FSCRYPT_POLICY_V1:
+          \t\t\treturn sizeof(fep->v1);
+          \t\tcase FSCRYPT_POLICY_V2:
+          \t\t\treturn sizeof(fep->v2);
+          \t}
+          \treturn 0;
+          }
+
+          extern "C" void get_policy_content(fscrypt_policy* fep, char* content) {
+          \tif (!fep || !content) return;
+          \tchar hex[FSCRYPT_KEY_IDENTIFIER_SIZE_HEX] = {0};
+          \tswitch(fep->version) {
+          \t\tcase FSCRYPT_POLICY_V1:
+          \t\t\tbytes_to_hex(fep->v1.master_key_descriptor, FSCRYPT_KEY_DESCRIPTOR_SIZE, hex);
+          \t\t\tsprintf(content, "%i %i %i %i %s", (int)fep->v1.version,
+          \t\t\t\t(int)fep->v1.contents_encryption_mode,
+          \t\t\t\t(int)fep->v1.filenames_encryption_mode,
+          \t\t\t\t(int)fep->v1.flags,
+          \t\t\t\thex);
+          \t\t\tbreak;
+          \t\tcase FSCRYPT_POLICY_V2:
+          \t\t\tbytes_to_hex(fep->v2.master_key_identifier, FSCRYPT_KEY_IDENTIFIER_SIZE, hex);
+          \t\t\tsprintf(content, "%i %i %i %i %s", (int)fep->v2.version,
+          \t\t\t\t(int)fep->v2.contents_encryption_mode,
+          \t\t\t\t(int)fep->v2.filenames_encryption_mode,
+          \t\t\t\t(int)fep->v2.flags,
+          \t\t\t\thex);
+          \t\t\tbreak;
+          \t}
+          }"""
+          import textwrap
+          replace_once(cpp, textwrap.dedent(old_cpp_funcs), textwrap.dedent(new_cpp_funcs), 'fscrypt_policy_get/set + helpers')
+          old_tw_crypto = """#ifdef TW_INCLUDE_CRYPTO
+          #ifdef USE_FSCRYPT_POLICY_V1
+          extern "C" bool Get_Encryption_Policy(struct fscrypt_policy_v1 &policy, std::string path) {
+          #else
+          extern "C" bool Get_Encryption_Policy(struct fscrypt_policy_v2 &policy, std::string path) {
+          #endif
+          \tif (!android::vold::pathExists(path)) {
+          \t\tLOGERR("Unable to find %s to get policy\\n", path.c_str());
+          \t\treturn false;
+          \t}
+          \tif (!fscrypt_policy_get_struct(path.c_str(), &policy)) {
+          \t\tLOGERR("No policy set for path %s\\n", path.c_str());
+          \t\treturn false;
+          \t}
+          \treturn true;
+          }
+
+          #ifdef USE_FSCRYPT_POLICY_V1
+          extern "C" bool Set_Encryption_Policy(std::string path, struct fscrypt_policy_v1 &policy) {
+          #else
+          extern "C" bool Set_Encryption_Policy(std::string path, struct fscrypt_policy_v2 &policy) {
+          #endif
+          \tif (!android::vold::pathExists(path)) {
+          \t\tLOGERR("unable to find %s to set policy\\n", path.c_str());
+          \t\treturn false;
+          \t}
+          \tuint8_t binary_policy[FS_KEY_DESCRIPTOR_SIZE];
+          \tchar policy_hex[FSCRYPT_KEY_IDENTIFIER_HEX_SIZE];
+          \tbytes_to_hex(binary_policy, FS_KEY_DESCRIPTOR_SIZE, policy_hex);
+          \tif (!fscrypt_policy_set_struct(path.c_str(), &policy)) {
+          \t\tLOGERR("unable to set policy for path: %s\\n", path.c_str());
+          \t\treturn false;
+          \t}
+          \treturn true;
+          }
+          #endif"""
+          new_tw_crypto = """#ifdef TW_INCLUDE_CRYPTO
+          extern "C" bool Get_Encryption_Policy(fscrypt_policy &policy, std::string path) {
+          \tif (!android::vold::pathExists(path)) {
+          \t\tLOGERR("Unable to find %s to get policy\\n", path.c_str());
+          \t\treturn false;
+          \t}
+          \tif (!fscrypt_policy_get_struct(path.c_str(), &policy)) {
+          \t\tLOGERR("No policy set for path %s\\n", path.c_str());
+          \t\treturn false;
+          \t}
+          \treturn true;
+          }
+
+          extern "C" bool Set_Encryption_Policy(std::string path, fscrypt_policy &policy) {
+          \tif (!android::vold::pathExists(path)) {
+          \t\tLOGERR("unable to find %s to set policy\\n", path.c_str());
+          \t\treturn false;
+          \t}
+          \tif (!fscrypt_policy_set_struct(path.c_str(), &policy)) {
+          \t\tLOGERR("unable to set policy for path: %s\\n", path.c_str());
+          \t\treturn false;
+          \t}
+          \treturn true;
+          }
+          #endif"""
+          if 'Get_Encryption_Policy(struct fscrypt_policy_v1' in cpp.read_text():
+              replace_once(cpp, textwrap.dedent(old_tw_crypto), textwrap.dedent(new_tw_crypto), 'Get/Set_Encryption_Policy')
+
+          # 3. system/vold/Decrypt.cpp
+          dec = pathlib.Path('system/vold/Decrypt.cpp')
+          old_dec_internal = """static bool lookup_ref_key_internal(std::map<userid_t, UserPolicies> key_map, const uint8_t* policy, userid_t* user_id) {
+          #ifdef USE_FSCRYPT_POLICY_V1
+          \tchar policy_string_hex[FS_KEY_DESCRIPTOR_SIZE_HEX];
+          \tchar key_map_hex[FS_KEY_DESCRIPTOR_SIZE_HEX];
+          \tbytes_to_hex(policy, FS_KEY_DESCRIPTOR_SIZE, policy_string_hex);
+          #else
+          \tchar policy_string_hex[FSCRYPT_KEY_IDENTIFIER_HEX_SIZE];
+          \tchar key_map_hex[FSCRYPT_KEY_IDENTIFIER_HEX_SIZE];
+          \tbytes_to_hex(policy, FSCRYPT_KEY_IDENTIFIER_SIZE, policy_string_hex);
+          #endif
+
+              for (std::map<userid_t, UserPolicies>::iterator it=key_map.begin(); it!=key_map.end(); ++it) {
+          #ifdef USE_FSCRYPT_POLICY_V1
+          \t\tbytes_to_hex(reinterpret_cast<const uint8_t*>(&it->second.internal.key_raw_ref[0]), FS_KEY_DESCRIPTOR_SIZE, key_map_hex);
+          #else
+          \t\tbytes_to_hex(reinterpret_cast<const uint8_t*>(&it->second.internal.key_raw_ref[0]), FSCRYPT_KEY_IDENTIFIER_SIZE, key_map_hex);
+          #endif
+          \t\tstd::string key_map_hex_string = std::string(key_map_hex);
+          \t\tif (key_map_hex_string == policy_string_hex) {
+                      *user_id = it->first;
+                      return true;
+                  }
+              }
+              return false;
+          }
+
+          #ifdef USE_FSCRYPT_POLICY_V1
+          extern "C" bool lookup_ref_key(fscrypt_policy_v1* fep, uint8_t* policy_type) {
+          #else
+          extern "C" bool lookup_ref_key(fscrypt_policy_v2* fep, uint8_t* policy_type) {
+          #endif
+          \tuserid_t user_id = 0;
+          \tstd::string policy_type_string;
+
+          #ifdef USE_FSCRYPT_POLICY_V1
+          \tchar policy_hex[FS_KEY_DESCRIPTOR_SIZE_HEX];
+          \tbytes_to_hex(fep->master_key_descriptor, FS_KEY_DESCRIPTOR_SIZE, policy_hex);
+          \tif (std::strncmp((const char*)fep->master_key_descriptor, de_key_raw_ref.c_str(), FS_KEY_DESCRIPTOR_SIZE) == 0) {
+          \t\tpolicy_type_string = SYSTEM_DE_FSCRYPT_POLICY;
+          \t\tmemcpy(policy_type, policy_type_string.data(), policy_type_string.size());
+          \t\treturn true;
+          \t}
+              if (!lookup_ref_key_internal(s_de_policies, fep->master_key_descriptor, &user_id)) {
+                  if (!lookup_ref_key_internal(s_ce_policies, fep->master_key_descriptor, &user_id)) {
+                      return false;
+          \t\t} else {
+          \t\t\tpolicy_type_string = USER_CE_FSCRYPT_POLICY + std::to_string(user_id);
+          \t\t}
+              } else {
+          \t\t\tpolicy_type_string = USER_DE_FSCRYPT_POLICY + std::to_string(user_id);
+          \t}
+          #else
+          \tchar policy_hex[FSCRYPT_KEY_IDENTIFIER_HEX_SIZE];
+          \tbytes_to_hex(fep->master_key_identifier, FSCRYPT_KEY_IDENTIFIER_SIZE, policy_hex);
+          \tif (std::strncmp((const char*)fep->master_key_identifier, de_key_raw_ref.c_str(), FSCRYPT_KEY_IDENTIFIER_SIZE) == 0) {
+          \t\tpolicy_type_string = SYSTEM_DE_FSCRYPT_POLICY;
+          \t\tmemcpy(policy_type, policy_type_string.data(), policy_type_string.size());
+          \t\treturn true;
+          \t}
+              if (!lookup_ref_key_internal(s_de_policies, fep->master_key_identifier, &user_id)) {
+                  if (!lookup_ref_key_internal(s_ce_policies, fep->master_key_identifier, &user_id)) {
+                      return false;
+          \t\t} else {
+          \t\t\tpolicy_type_string = USER_CE_FSCRYPT_POLICY + std::to_string(user_id);
+          \t\t}
+              } else {
+          \t\t\tpolicy_type_string = USER_DE_FSCRYPT_POLICY + std::to_string(user_id);
+          \t}
+          #endif
+
+          \tmemcpy(policy_type, policy_type_string.data(), policy_type_string.size());
+          \tprintf("storing policy type: %s\\n", policy_type);
+              return true;
+          }
+
+          extern "C" bool lookup_ref_tar(const uint8_t* policy_type, uint8_t* policy) {
+          \tstd::string policy_type_string = std::string((char *) policy_type);
+          #ifdef USE_FSCRYPT_POLICY_V1
+          \tchar policy_hex[FS_KEY_DESCRIPTOR_SIZE_HEX];
+          \tbytes_to_hex(policy_type, FS_KEY_DESCRIPTOR_SIZE, policy_hex);
+          #else
+          \tchar policy_hex[FSCRYPT_KEY_IDENTIFIER_HEX_SIZE];
+          \tbytes_to_hex(policy_type, FSCRYPT_KEY_IDENTIFIER_SIZE, policy_hex);
+          #endif
+
+          #ifdef USE_FSCRYPT_POLICY_V1
+          \tif (policy_type_string.substr(0,1) != FSCRYPT_V1) {
+          #else
+          \tif (policy_type_string.substr(0,1) != FSCRYPT_V2) {
+          #endif
+                  printf("Unexpected version: %d\\n", policy_type[0]);
+                  return false;
+              }
+
+          \tif (policy_type_string.substr(1, 2) == SYSTEM_DE_KEY) {
+                  memcpy(policy, de_key_raw_ref.data(), de_key_raw_ref.size());
+                  return true;
+              }
+
+              std::string raw_ref;
+
+          \tif (policy_type_string.substr(1, 1) == USER_DE_KEY) {
+          \t\tuserid_t user_id = std::stoi(policy_type_string.substr(3, 4).c_str());
+                  if (lookup_key_ref(s_de_policies, user_id, &raw_ref)) {
+                      memcpy(policy, raw_ref.data(), raw_ref.size());
+                  } else
+                      return false;
+              } else if (policy_type_string.substr(1, 1) == USER_CE_KEY) {
+          \t\tuserid_t user_id = std::stoi(policy_type_string.substr(3, 4).c_str());
+                  if (lookup_key_ref(s_ce_policies, user_id, &raw_ref)) {
+                      memcpy(policy, raw_ref.data(), raw_ref.size());
+                  } else
+                      return false;
+              } else {
+                  printf("unknown policy type: %s\\n", policy_type);
+                  return false;
+              }
+              return true;
+          }"""
+          new_dec_internal = """static bool lookup_ref_key_internal(std::map<userid_t, UserPolicies> key_map, const uint8_t* policy, uint8_t size, userid_t* user_id) {
+          \tchar policy_string_hex[FSCRYPT_KEY_IDENTIFIER_SIZE_HEX];
+          \tchar key_map_hex[FSCRYPT_KEY_IDENTIFIER_SIZE_HEX];
+          \tbytes_to_hex(policy, size, policy_string_hex);
+
+              for (std::map<userid_t, UserPolicies>::iterator it=key_map.begin(); it!=key_map.end(); ++it) {
+          \t\tbytes_to_hex(reinterpret_cast<const uint8_t*>(&it->second.internal.key_raw_ref[0]), size, key_map_hex);
+          \t\tstd::string key_map_hex_string = std::string(key_map_hex);
+          \t\tif (key_map_hex_string == policy_string_hex) {
+                      *user_id = it->first;
+                      return true;
+                  }
+              }
+              return false;
+          }
+
+          extern "C" bool lookup_ref_key(fscrypt_policy* fep, uint8_t* policy_type) {
+          \tuserid_t user_id = 0;
+          \tstd::string policy_type_string;
+
+          \tuint8_t *descriptor = get_policy_descriptor(fep);
+          \tuint8_t size = get_policy_size(fep, false);
+          \tif (!descriptor || !size) return false;
+          \tchar policy_hex[FSCRYPT_KEY_IDENTIFIER_SIZE_HEX];
+          \tbytes_to_hex(descriptor, size, policy_hex);
+          \tif (std::strncmp((const char*)descriptor, de_key_raw_ref.c_str(), size) == 0) {
+          \t\tpolicy_type_string = std::to_string(fep->version) + SYSTEM_DE_FSCRYPT_POLICY;
+          \t\tmemcpy(policy_type, policy_type_string.data(), policy_type_string.size());
+          \t\treturn true;
+          \t}
+          \tif (!lookup_ref_key_internal(s_de_policies, descriptor, size, &user_id)) {
+          \t\tif (!lookup_ref_key_internal(s_ce_policies, descriptor, size, &user_id)) return false;
+          \t\telse policy_type_string = std::to_string(fep->version) + USER_CE_FSCRYPT_POLICY + std::to_string(user_id);
+          \t} else {
+          \t\tpolicy_type_string = std::to_string(fep->version) + USER_DE_FSCRYPT_POLICY + std::to_string(user_id);
+          \t}
+
+          \tmemcpy(policy_type, policy_type_string.data(), policy_type_string.size());
+          \tprintf("storing policy type: %s\\n", policy_type);
+          \treturn true;
+          }
+
+          extern "C" bool lookup_ref_tar(fscrypt_policy *fep, uint8_t* policy) {
+          \tif (fep->version != FSCRYPT_POLICY_V1 && fep->version != FSCRYPT_POLICY_V2) {
+          \t\tprintf("Unexpected version: %d\\n", (int)fep->version);
+          \t\treturn false;
+          \t}
+          \tuint8_t size = get_policy_size(fep, false);
+          \tuint8_t *descriptor = get_policy_descriptor(fep);
+          \tif (!descriptor || !size) return false;
+          \tstd::string policy_type_string = std::string((char *) descriptor);
+          \tchar policy_hex[FSCRYPT_KEY_IDENTIFIER_SIZE_HEX];
+          \tbytes_to_hex(descriptor, size, policy_hex);
+          \tif (policy_type_string.substr(1, 2) == SYSTEM_DE_KEY) {
+          \t\tmemcpy(policy, de_key_raw_ref.data(), de_key_raw_ref.size());
+          \t\treturn true;
+          \t}
+
+          \tstd::string raw_ref;
+
+          \tif (policy_type_string.substr(1, 1) == USER_DE_KEY) {
+          \t\tuserid_t user_id = std::stoi(policy_type_string.substr(3, 4).c_str());
+          \t\tif (lookup_key_ref(s_de_policies, user_id, &raw_ref)) {
+          \t\t\tmemcpy(policy, raw_ref.data(), raw_ref.size());
+          \t\t} else {
+          \t\t\treturn false;
+          \t\t}
+          \t} else if (policy_type_string.substr(1, 1) == USER_CE_KEY) {
+          \t\tuserid_t user_id = std::stoi(policy_type_string.substr(3, 4).c_str());
+          \t\tif (lookup_key_ref(s_ce_policies, user_id, &raw_ref)) {
+          \t\t\tmemcpy(policy, raw_ref.data(), raw_ref.size());
+          \t\t} else {
+          \t\t\treturn false;
+          \t\t}
+          \t} else {
+          \t\tprintf("unknown policy type: %s\\n", descriptor);
+          \t\treturn false;
+          \t}
+          \treturn true;
+          }"""
+          replace_once(dec, textwrap.dedent(old_dec_internal), textwrap.dedent(new_dec_internal), 'lookup_ref_key/lookup_ref_tar')
+
+          # 4. system/vold/fscryptpolicyget.cpp
+          getp = pathlib.Path('system/vold/fscryptpolicyget.cpp')
+          old_getp = """#ifdef USE_FSCRYPT_POLICY_V1
+          \t\tfscrypt_policy_v1 fep;
+          #else
+          \t\tfscrypt_policy_v2 fep;
+          #endif
+          \t\tif (fscrypt_policy_get_struct(argv[1], &fep)) {
+          #ifdef USE_FSCRYPT_POLICY_V1
+          \t\t\tchar policy_hex[FS_KEY_DESCRIPTOR_SIZE_HEX];
+          \t\t\tbytes_to_hex(fep.master_key_descriptor, FS_KEY_DESCRIPTOR_SIZE, policy_hex);
+          #else
+          \t\t\tchar policy_hex[FSCRYPT_KEY_IDENTIFIER_HEX_SIZE];
+          \t\t\tbytes_to_hex(fep.master_key_identifier, FSCRYPT_KEY_IDENTIFIER_SIZE, policy_hex);
+          #endif"""
+          new_getp = """\t\tfscrypt_policy fep;
+          \t\tif (fscrypt_policy_get_struct(argv[1], &fep)) {
+          \t\t\tchar policy_hex[FSCRYPT_KEY_IDENTIFIER_SIZE_HEX] = {0};
+          \t\t\tbytes_to_hex(get_policy_descriptor(&fep), get_policy_size(&fep, false), policy_hex);"""
+          replace_once(getp, textwrap.dedent(old_getp), textwrap.dedent(new_getp), 'fscrypt_policy union')
+          PY
+
       - name: Build recoveryimage
         run: |
           cd "$RUNNER_TEMP/twrp"
