@@ -50,6 +50,9 @@ PRODUCT_SOONG_NAMESPACES += \
 # Shipping API level
 PRODUCT_SHIPPING_API_LEVEL := 34
 
+# Recovery image (GKI ramdisk-only recovery partition, even with TARGET_NO_KERNEL=true)
+PRODUCT_BUILD_RECOVERY_IMAGE := true
+
 # Recovery fstab
 TARGET_RECOVERY_FSTAB := $(LOCAL_PATH)/recovery/root/system/etc/recovery.fstab
 
