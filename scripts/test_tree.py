@@ -217,6 +217,14 @@ def check_system_prop(board: dict[str, str], errors: list[str]) -> None:
                 f"system.prop {prop_key}={props.get(prop_key)!r} != BoardConfig.mk value {board_val!r}"
             )
 
+    for forbidden in ("ro.build.type", "ro.debuggable", "ro.secure", "ro.adb.secure"):
+        if forbidden in props:
+            errors.append(f"system.prop must not override {forbidden!r} (causes duplicate sysprop with -user/-eng)")
+
+    for usb_key in ("ro.recovery.usb.vid", "ro.recovery.usb.adb.pid", "ro.recovery.usb.fastboot.pid"):
+        if not props.get(usb_key):
+            errors.append(f"system.prop missing {usb_key!r} required for recovery ADB/fastbootd USB configfs")
+
 
 def check_fstab_and_flags(errors: list[str]) -> None:
     """Validate recovery.fstab and twrp.flags structure and required entries."""
@@ -240,11 +248,49 @@ def check_fstab_and_flags(errors: list[str]) -> None:
             continue
         mounts.setdefault(cols[1], []).append(cols)
 
-    for req in ("/system", "/system_ext", "/product", "/my_product", "/vendor", "/vendor_dlkm", "/system_dlkm", "/metadata", "/data", "/misc"):
+    for req in (
+        "/system",
+        "/system_ext",
+        "/product",
+        "/my_product",
+        "/my_stock",
+        "/my_heytap",
+        "/my_region",
+        "/my_bigball",
+        "/my_carrier",
+        "/my_manifest",
+        "/odm",
+        "/odm_dlkm",
+        "/vendor",
+        "/vendor_dlkm",
+        "/system_dlkm",
+        "/metadata",
+        "/data",
+        "/misc",
+    ):
         if req not in mounts:
             errors.append(f"recovery.fstab missing mount point {req}")
 
-    for dyn in ("/system", "/system_ext", "/product", "/my_product", "/vendor", "/vendor_dlkm", "/system_dlkm"):
+    for dyn in (
+        "/system",
+        "/system_ext",
+        "/product",
+        "/my_product",
+        "/my_stock",
+        "/my_heytap",
+        "/my_region",
+        "/my_bigball",
+        "/my_carrier",
+        "/my_manifest",
+        "/my_engineering",
+        "/my_preload",
+        "/my_company",
+        "/odm",
+        "/odm_dlkm",
+        "/vendor",
+        "/vendor_dlkm",
+        "/system_dlkm",
+    ):
         for cols in mounts.get(dyn, []):
             if "logical" not in cols[4]:
                 errors.append(f"recovery.fstab dynamic partition {dyn} missing 'logical' flag")
@@ -288,6 +334,12 @@ def check_scripts_and_rc(errors: list[str]) -> None:
         errors.append("prepdecrypt.sh missing /dev/block/mapper/vendor lookup")
     if '"$venpatchlevel" = "$venpatchlevel_device"' not in prep:
         errors.append("prepdecrypt.sh missing venpatchlevel_device comparison fix")
+    if "ro.system.build.version.release" not in prep or '[ -n "$sdkver" ]' not in prep:
+        errors.append("prepdecrypt.sh missing port ROM fallback or empty sdkver guard")
+
+    usb_rc = (RECOVERY_ROOT / "init.recovery.usb.rc").read_text()
+    if "on fs && property:ro.debuggable=0" not in usb_rc:
+        errors.append("init.recovery.usb.rc missing 'on fs && property:ro.debuggable=0' ADB start trigger")
 
     qdec = (RECOVERY_ROOT / "init.recovery.qcom_decrypt.rc").read_text()
     if "start keymint-qti" not in qdec:
@@ -418,6 +470,11 @@ def check_workflow(errors: list[str]) -> None:
             needs = build_job.get("needs")
             if needs != "test-tree" and (not isinstance(needs, list) or "test-tree" not in needs):
                 errors.append("build-twrp.yml 'build' job must depend on 'test-tree' via needs: test-tree")
+            # NOTE: PyYAML (YAML 1.1) parses unquoted 'on:' key as boolean True
+            on_block = doc.get("on") if "on" in doc else doc.get(True, {})
+            variant_input = on_block.get("workflow_dispatch", {}).get("inputs", {}).get("build_variant", {})
+            if variant_input.get("default") != "user":
+                errors.append(f"build-twrp.yml build_variant default={variant_input.get('default')!r} != 'user'")
         except Exception as exc:
             errors.append(f"Invalid YAML in build-twrp.yml: {exc}")
 

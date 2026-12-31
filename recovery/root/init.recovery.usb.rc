@@ -101,3 +101,8 @@ on property:sys.usb.ffs.ready=1 && property:sys.usb.config=mtp,adb && property:s
     symlink /config/usb_gadget/g1/configs/b.1 /config/usb_gadget/g1/os_desc/b.1
     write /config/usb_gadget/g1/UDC ${sys.usb.controller}
     setprop sys.usb.state ${sys.usb.config}
+
+# Ensure ADB starts automatically in recovery on -user builds (init.rc checks ro.debuggable=1)
+on fs && property:ro.debuggable=0
+    setprop service.adb.root 1
+    setprop sys.usb.config adb

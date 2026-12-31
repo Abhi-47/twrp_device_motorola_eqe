@@ -20,6 +20,9 @@ ro.vendor.build.security_patch=2099-12-31
 # Gatekeeper / Keymint / Weaver
 vendor.gatekeeper.disable_spu=true
 persist.sys.usb.config=adb,mtp
+ro.recovery.usb.vid=18d1
+ro.recovery.usb.adb.pid=d001
+ro.recovery.usb.fastboot.pid=4ee0
 
 # Graphics / Display
 ro.sf.lcd_density=450

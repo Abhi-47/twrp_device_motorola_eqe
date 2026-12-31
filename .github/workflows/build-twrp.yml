@@ -6,6 +6,16 @@ on:
     paths-ignore:
       - 'README.md'
   workflow_dispatch:
+    inputs:
+      build_variant:
+        description: 'TWRP build variant (lunch suffix)'
+        required: true
+        default: 'user'
+        type: choice
+        options:
+          - user
+          - userdebug
+          - eng
 
 permissions:
   contents: write
@@ -386,6 +396,135 @@ jobs:
               \t}"""),
               '',
               'remove FDE delete_crypto_blk_dev in TWPartition::Format',
+          )
+          PY
+
+          echo "=== Patch recovery-only -user runtime support (permissive SELinux + root ADB without auth) ==="
+          python3 - <<'PY'
+          import pathlib
+
+          def replace_once(path, old, new, label):
+              txt = path.read_text()
+              if new in txt and old not in txt:
+                  print(f"SKIP (already patched) {path}: {label}")
+                  return
+              assert old in txt, f"Patch target not found in {path}: {label}"
+              count = txt.count(old)
+              assert count == 1, f"Expected 1 occurrence in {path} for {label}, found {count}"
+              path.write_text(txt.replace(old, new, 1))
+              print(f"PATCHED {path}: {label}")
+
+          selinux_cpp = pathlib.Path('system/core/init/selinux.cpp')
+          replace_once(
+              selinux_cpp,
+              'bool IsEnforcing() {\n'
+              '    if (ALLOW_PERMISSIVE_SELINUX) {\n'
+              '        return StatusFromProperty() == SELINUX_ENFORCING;\n'
+              '    }\n'
+              '    return true;\n'
+              '}',
+              'bool IsEnforcing() {\n'
+              '    if (ALLOW_PERMISSIVE_SELINUX) {\n'
+              '        bool enforcing = (StatusFromProperty() == SELINUX_ENFORCING);\n'
+              '#ifdef RECOVERY\n'
+              '        (void)enforcing;\n'
+              '        return false;\n'
+              '#else\n'
+              '        return enforcing;\n'
+              '#endif\n'
+              '    }\n'
+              '#ifdef RECOVERY\n'
+              '    return false;\n'
+              '#else\n'
+              '    return true;\n'
+              '#endif\n'
+              '}',
+              'recovery-only permissive SELinux on user/userdebug/eng builds',
+          )
+
+          adbd_main_cpp = pathlib.Path('packages/modules/adb/daemon/main.cpp')
+          replace_once(
+              adbd_main_cpp,
+              'static bool should_drop_privileges() {\n'
+              '    // The properties that affect `adb root` and `adb unroot` are ro.secure and',
+              'static bool should_drop_privileges() {\n'
+              '#if defined(__ANDROID_RECOVERY__)\n'
+              '    return false;\n'
+              '#else\n'
+              '    // The properties that affect `adb root` and `adb unroot` are ro.secure and',
+              'keep root adbd in recovery on user builds (start)',
+          )
+          replace_once(
+              adbd_main_cpp,
+              '    if (adb_unroot) {\n'
+              '        drop = true;\n'
+              '    }\n'
+              '\n'
+              '    return drop;\n'
+              '}',
+              '    if (adb_unroot) {\n'
+              '        drop = true;\n'
+              '    }\n'
+              '\n'
+              '    return drop;\n'
+              '#endif\n'
+              '}',
+              'keep root adbd in recovery on user builds (end)',
+          )
+          replace_once(
+              adbd_main_cpp,
+              '        if (root_seclabel != nullptr) {\n'
+              '            if (selinux_android_setcon(root_seclabel) < 0) {\n'
+              '                // If we failed to become root, don\'t try again to avoid a\n'
+              '                // restart loop.\n'
+              '                android::base::SetProperty("service.adb.root", "0");\n'
+              '                LOG(FATAL) << "Could not set SELinux context";\n'
+              '            }\n'
+              '        }',
+              '        if (root_seclabel != nullptr) {\n'
+              '            if (selinux_android_setcon(root_seclabel) < 0) {\n'
+              '#if defined(__ANDROID_RECOVERY__)\n'
+              '                // Keep adbd running as root in recovery even if kernel disallows setcon.\n'
+              '                PLOG(WARNING) << "Could not set SELinux context " << root_seclabel;\n'
+              '#else\n'
+              '                // If we failed to become root, don\'t try again to avoid a\n'
+              '                // restart loop.\n'
+              '                android::base::SetProperty("service.adb.root", "0");\n'
+              '                LOG(FATAL) << "Could not set SELinux context";\n'
+              '#endif\n'
+              '            }\n'
+              '        }',
+              'avoid fatal adbd loop in recovery if setcon fails',
+          )
+          replace_once(
+              adbd_main_cpp,
+              '#if defined(__ANDROID__)\n'
+              '    bool device_unlocked = android::base::GetProperty("ro.boot.verifiedbootstate", "") == "orange";\n'
+              '    if (device_unlocked || __android_log_is_debuggable()) {\n'
+              '#if defined(__ANDROID_RECOVERY__)\n'
+              '        auth_required = false;  // Bypass authorization when the device transitions to\n'
+              '        // fastbootd (from recovery). A corrupt userdata image can potentially\n'
+              '        // result in the device falling into rescue, and a subsequent fastboot\n'
+              '        // state should not require authorization - otherwise, it will force the\n'
+              '        // need for manual intervention(b/188703874).\n'
+              '#else\n'
+              '        // If we\'re on userdebug/eng or the device is unlocked, permit no-authentication.\n'
+              '        auth_required = android::base::GetBoolProperty("ro.adb.secure", false);\n'
+              '#endif\n'
+              '    }\n'
+              '#endif',
+              '#if defined(__ANDROID__)\n'
+              '#if defined(__ANDROID_RECOVERY__)\n'
+              '    auth_required = false;\n'
+              '#else\n'
+              '    bool device_unlocked = android::base::GetProperty("ro.boot.verifiedbootstate", "") == "orange";\n'
+              '    if (device_unlocked || __android_log_is_debuggable()) {\n'
+              '        // If we\'re on userdebug/eng or the device is unlocked, permit no-authentication.\n'
+              '        auth_required = android::base::GetBoolProperty("ro.adb.secure", false);\n'
+              '    }\n'
+              '#endif\n'
+              '#endif',
+              'always disable RSA auth prompt inside recovery even on user builds or spoofed bootstate',
           )
           PY
 
@@ -975,12 +1114,13 @@ jobs:
             FIRST_CFG=$(ls build/release/build_config/ 2>/dev/null | head -n1 || true)
             RELEASE="${FIRST_CFG%.*}"
           fi
+          BUILD_VARIANT="${{ inputs.build_variant || 'user' }}"
           if [ -n "$RELEASE" ]; then
-            LUNCH_TARGET="twrp_eqe-${RELEASE}-eng"
+            LUNCH_TARGET="twrp_eqe-${RELEASE}-${BUILD_VARIANT}"
           else
-            LUNCH_TARGET="twrp_eqe-eng"
+            LUNCH_TARGET="twrp_eqe-${BUILD_VARIANT}"
           fi
-          echo "Selected lunch target: $LUNCH_TARGET"
+          echo "Selected lunch target: $LUNCH_TARGET (variant=$BUILD_VARIANT)"
           set +e
           lunch "$LUNCH_TARGET"
           LUNCH_RC=$?
@@ -1008,16 +1148,19 @@ jobs:
           key: ccache2-twrp-14.1-eqe-${{ github.run_id }}
 
       - name: Verify recovery.img header, ramdisk, and shared libs
+        env:
+          BUILD_VARIANT: ${{ inputs.build_variant || 'user' }}
         run: |
           IMG="$RUNNER_TEMP/twrp/out/target/product/eqe/recovery.img"
           ROOT_OUT="$RUNNER_TEMP/twrp/out/target/product/eqe/recovery/root"
           test -f "$IMG"
           ls -lh "$IMG"
 
-          python3 - "$IMG" <<'PY'
+          python3 - "$IMG" "$BUILD_VARIANT" <<'PY'
           import os, struct, subprocess, sys, tempfile
 
           img_path = sys.argv[1]
+          build_variant = sys.argv[2]
           data = open(img_path, 'rb').read()
           size = len(data)
           max_size = 134217728
@@ -1114,20 +1257,31 @@ jobs:
           assert not bad_mode, f"Non-executable binaries/scripts in ramdisk: {bad_mode}"
 
           fstab = entries['system/etc/recovery.fstab'][1].decode('utf-8', 'replace')
-          assert 'my_product' in fstab, "my_product missing from system/etc/recovery.fstab"
+          for part in ('/odm', '/my_product', '/my_stock', '/my_heytap', '/my_region', '/my_manifest'):
+              assert part in fstab, f"{part} missing from system/etc/recovery.fstab"
+
+          usb_rc = entries['init.recovery.usb.rc'][1].decode('utf-8', 'replace')
+          assert 'property:ro.debuggable=0' in usb_rc, "Missing -user ADB trigger in init.recovery.usb.rc"
 
           prep = entries['system/bin/prepdecrypt.sh'][1].decode('utf-8', 'replace')
           assert '/dev/block/mapper/vendor' in prep, "Patched mapper lookup missing from prepdecrypt.sh"
           assert '"$venpatchlevel" = "$venpatchlevel_device"' in prep, "venpatchlevel_device fix missing from prepdecrypt.sh"
+          assert 'ro.system.build.version.release' in prep, "Port ROM ro.system.build.version.release fallback missing from prepdecrypt.sh"
 
           # Verify keymint-qti trigger is present and not overwritten
           qdec = entries['init.recovery.qcom_decrypt.rc'][1].decode('utf-8', 'replace')
           assert 'start keymint-qti' in qdec, "start keymint-qti missing from init.recovery.qcom_decrypt.rc"
           assert 'init.recovery.services.qcom_decrypt.rc' not in qdec, "Stale import still present in init.recovery.qcom_decrypt.rc"
 
-          # Verify build name AK-47 is compiled into recovery binary and anti-rollback props are in prop.default
+          # Verify build name AK-47, build variant props, and anti-rollback props
           assert b'3.7.1_14-AK-47' in entries['system/bin/recovery'][1], "Expected build version 3.7.1_14-AK-47 in system/bin/recovery"
           prop_def = entries['prop.default'][1].decode('utf-8', 'replace')
+          assert f'ro.build.type={build_variant}' in prop_def, f"ro.build.type={build_variant} missing in prop.default"
+          if build_variant == 'user':
+              assert 'ro.debuggable=0' in prop_def, "Expected ro.debuggable=0 in -user prop.default"
+          assert 'ro.recovery.usb.vid=18d1' in prop_def, "ro.recovery.usb.vid=18d1 missing in prop.default"
+          assert 'ro.recovery.usb.adb.pid=d001' in prop_def, "ro.recovery.usb.adb.pid=d001 missing in prop.default"
+          assert 'ro.recovery.usb.fastboot.pid=4ee0' in prop_def, "ro.recovery.usb.fastboot.pid=4ee0 missing in prop.default"
           assert 'ro.build.version.release=99.87.36' in prop_def, "ro.build.version.release=99.87.36 missing in prop.default"
           assert 'ro.build.version.security_patch=2099-12-31' in prop_def, "ro.build.version.security_patch=2099-12-31 missing in prop.default"
           assert 'ro.vendor.build.security_patch=2099-12-31' in prop_def, "ro.vendor.build.security_patch=2099-12-31 missing in prop.default"
@@ -1186,26 +1340,28 @@ jobs:
       - name: Upload recovery.img artifact
         uses: actions/upload-artifact@v4
         with:
-          name: twrp-14.1-eqe-AK-47
+          name: twrp-14.1-eqe-AK-47-${{ inputs.build_variant || 'user' }}
           path: |
             out-artifacts/recovery.img
             out-artifacts/recovery.img.sha256
           retention-days: 30
 
-      - name: Publish prerelease
+      - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: AK-47-${{ github.run_number }}
-          name: AK-47 (TWRP 14.1 eqe build ${{ github.run_number }})
-          prerelease: true
+          tag_name: AK-47-${{ inputs.build_variant || 'user' }}-${{ github.run_number }}
+          name: AK-47 (${{ inputs.build_variant || 'user' }} · TWRP 14.1 eqe build ${{ github.run_number }})
+          prerelease: ${{ (inputs.build_variant || 'user') != 'user' }}
           generate_release_notes: false
           body: |
-            Automated **TWRP 14.1 (`AK-47`)** recovery build for **Motorola Edge 50 Pro (`eqe`)**.
+            Automated **TWRP 14.1 (`AK-47` ${{ inputs.build_variant || 'user' }} build)** recovery for **Motorola Edge 50 Pro (`eqe`)** — configured for **ColorOS / OxygenOS / RealmeUI port ROMs** as well as stock-based setups.
 
             - Build name: `AK-47` (`3.7.1_14-AK-47`)
+            - Build variant: `${{ inputs.build_variant || 'user' }}` (`ro.build.type=${{ inputs.build_variant || 'user' }}`)
             - Commit: `${{ github.sha }}`
             - Manifest: `minimal-manifest-twrp/platform_manifest_twrp_aosp` (`twrp-14.1`)
-            - CI checks: GKI header v4 (`kernel_sz=0`), size `<= 128 MiB`, LZ4 ramdisk contents, executable permissions, `my_product` fstab entry, patched `prepdecrypt.sh`, and `start keymint-qti`.
+            - Port ROM & `-user` highlights: Oplus logical partitions (`/odm`, `/odm_dlkm`, `/my_product`, `/my_stock`, `/my_heytap`, `/my_region`, `/my_bigball`, `/my_carrier`, `/my_manifest`, `/my_engineering`, `/my_preload`, `/my_company`), port `ro.system.build.*` fallbacks in `prepdecrypt.sh`, unlocked root ADB + permissive recovery on `-user` builds.
+            - CI checks: GKI header v4 (`kernel_sz=0`), size `<= 128 MiB`, LZ4 ramdisk contents, executable permissions, `odm`/`my_*` fstab entries, patched `prepdecrypt.sh`, `prop.default` checks, and `start keymint-qti`.
             - **Note:** Untested on device by CI. Back up your stock `recovery_a`/`recovery_b` before flashing.
           files: |
             out-artifacts/recovery.img

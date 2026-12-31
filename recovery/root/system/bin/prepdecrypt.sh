@@ -364,7 +364,7 @@ if [ "$sdkver" -ge 26 ]; then
 				log_print 2 "Vendor Build.prop exists! Reading vendor properties from build.prop..."
 				vensdkver=$(grep -i -m 1 'ro.vendor.build.version.sdk=' "$TEMPVEN/$BUILDPROP"  | cut -f2 -d'=' -s)
 				log_print 2 "Current vendor Android SDK version: $vensdkver"
-				if [ "$vensdkver" -gt 25 ]; then
+				if [ -n "$vensdkver" ] && [ "$vensdkver" -gt 25 ]; then
 					log_print 2 "Current vendor is Oreo or above. Proceed with setting vendor security patch level..."
 					venpatchlevel=$(getprop ro.vendor.build.security_patch)
 					log_print 2 "Current Vendor Security Patch Level: $venpatchlevel"
@@ -384,7 +384,7 @@ if [ "$sdkver" -ge 26 ]; then
 						else
 							log_print 0 "$DEFAULTPROP update failed. Vendor Security Patch Level unchanged."
 						fi
-					else
+					elif [ -n "$venpatchlevel_device" ]; then
 						venpatchlevel_default=$(grep -i -m 1 'ro.vendor.build.security_patch=' /$DEFAULTPROP | cut -f2 -d'=' -s)
 						if ! [ "$venpatchlevel_device" = "$venpatchlevel_default" ]; then
 							sed -i "s/ro.vendor.build.security_patch=.*/ro.vendor.build.security_patch=""$venpatchlevel_device""/g" "/$DEFAULTPROP" ;
@@ -409,11 +409,17 @@ if [ "$sdkver" -ge 26 ]; then
 		if [ -f "$TEMPSYS/$BUILDPROP" ]; then
 			log_print 2 "Build.prop exists! Reading system properties from build.prop..."
 			sdkver=$(grep -i -m 1 'ro.build.version.sdk=' "$TEMPSYS/$BUILDPROP"  | cut -f2 -d'=' -s)
+			if [ -z "$sdkver" ]; then
+				sdkver=$(grep -i -m 1 'ro.system.build.version.sdk=' "$TEMPSYS/$BUILDPROP"  | cut -f2 -d'=' -s)
+			fi
 			log_print 2 "Current system Android SDK version: $sdkver"
-			if [ "$sdkver" -gt 25 ]; then
+			if [ -n "$sdkver" ] && [ "$sdkver" -gt 25 ]; then
 				log_print 2 "Current system is Oreo or above. Proceed with setting OS Version & Security Patch Level..."
 				log_print 2 "Current OS Version: $osver"
 				osver=$(grep -i -m 1 'ro.build.version.release=' "$TEMPSYS/$BUILDPROP"  | cut -f2 -d'=' -s)
+				if [ -z "$osver" ]; then
+					osver=$(grep -i -m 1 'ro.system.build.version.release=' "$TEMPSYS/$BUILDPROP"  | cut -f2 -d'=' -s)
+				fi
 				if [ -n "$osver" ]; then
 					$setprop_bin "ro.build.version.release" "$osver"
 					sed -i "s/ro.build.version.release=.*/ro.build.version.release=""$osver""/g" "/$DEFAULTPROP" ;
@@ -432,6 +438,9 @@ if [ "$sdkver" -ge 26 ]; then
 				fi
 				log_print 2 "Current Security Patch Level: $patchlevel"
 				patchlevel=$(grep -i -m 1 'ro.build.version.security_patch=' "$TEMPSYS/$BUILDPROP"  | cut -f2 -d'=' -s)
+				if [ -z "$patchlevel" ]; then
+					patchlevel=$(grep -i -m 1 'ro.system.build.security_patch=' "$TEMPSYS/$BUILDPROP"  | cut -f2 -d'=' -s)
+				fi
 				if [ -n "$patchlevel" ]; then
 					$setprop_bin "ro.build.version.security_patch" "$patchlevel"
 					sed -i "s/ro.build.version.security_patch=.*/ro.build.version.security_patch=""$patchlevel""/g" "/$DEFAULTPROP" ;
