@@ -59,7 +59,7 @@ jobs:
             lib32z1-dev libelf-dev liblz4-tool libncurses5 libncurses5-dev \
             libsdl1.2-dev libssl-dev libxml2 libxml2-utils lz4 lzop python3 \
             python3-pip rsync schedtool squashfs-tools xsltproc zip zlib1g-dev \
-            binutils ca-certificates
+            binutils ca-certificates ccache
           mkdir -p "$HOME/.local/bin"
           curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o "$HOME/.local/bin/repo"
           chmod +x "$HOME/.local/bin/repo"
@@ -71,6 +71,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Sync TWRP 14.1 source
+        id: sync_done
         run: |
           export GIT_TERMINAL_PROMPT=0
           mkdir -p "$RUNNER_TEMP/twrp"
@@ -101,7 +102,15 @@ jobs:
           echo "=== Disk after removing .repo ==="
           df -h
 
-      - name: Stage device tree
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.ccache
+          key: ccache-twrp-14.1-eqe-${{ github.run_id }}
+          restore-keys: |
+            ccache-twrp-14.1-eqe-
+
+      - name: Stage device tree and patch twrp-14.1 recovery makefiles
         run: |
           DEST="$RUNNER_TEMP/twrp/device/motorola/eqe"
           mkdir -p "$DEST"
@@ -112,11 +121,41 @@ jobs:
           ls -la "$DEST/recovery/root/vendor/bin/"
           ls -la "$DEST/recovery/root/vendor/bin/hw/"
 
+          echo "=== Patch stale -ndk_platform names in upstream bootable/recovery (android-14.1) ==="
+          cd "$RUNNER_TEMP/twrp"
+          grep -rn 'ndk_platform' bootable/recovery/ || true
+          python3 - <<'PY'
+          import pathlib
+          root = pathlib.Path('bootable/recovery')
+          for p in sorted(root.rglob('*')):
+              if not p.is_file():
+                  continue
+              if p.suffix not in ('.mk', '.bp', '.go') and p.name not in ('Android.mk', 'Android.bp'):
+                  continue
+              txt = p.read_text(errors='ignore')
+              if 'ndk_platform' not in txt:
+                  continue
+              new = txt.replace('android.system.keystore2-V1-ndk_platform', 'android.system.keystore2-V4-ndk')
+              new = new.replace('-ndk_platform', '-ndk')
+              if new != txt:
+                  p.write_text(new)
+                  print(f"PATCHED {p}")
+          PY
+          echo "=== Remaining ndk_platform refs in bootable/recovery ==="
+          grep -rn 'ndk_platform' bootable/recovery/ || echo "Clean: 0 remaining"
+          # Also check if libtar/Android.mk + Android.mk match vold's V4-ndk
+          grep -n 'keystore2-V\|security\.' bootable/recovery/Android.mk bootable/recovery/libtar/Android.mk || true
+
       - name: Build recoveryimage
         run: |
           cd "$RUNNER_TEMP/twrp"
           export ALLOW_MISSING_DEPENDENCIES=true
-          export USE_CCACHE=0
+          export USE_CCACHE=1
+          export CCACHE_EXEC=/usr/bin/ccache
+          export CCACHE_DIR="$HOME/.ccache"
+          mkdir -p "$CCACHE_DIR"
+          ccache -M 4G
+          ccache -z || true
           export LC_ALL=C
           set +e
           source build/envsetup.sh
@@ -153,8 +192,18 @@ jobs:
           else
             m -j"$(nproc)" recoveryimage
           fi
+          echo "=== ccache stats ==="
+          ccache -s || true
           echo "=== Disk after build ==="
           df -h
+
+      - name: Save ccache
+        if: always() && steps.sync_done.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.ccache
+          key: ccache-twrp-14.1-eqe-${{ github.run_id }}
 
       - name: Verify recovery.img header, ramdisk, and shared libs
         run: |
