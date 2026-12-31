@@ -147,6 +147,9 @@ def check_makefiles(errors: list[str]) -> tuple[dict[str, str], dict[str, str]]:
         if board.get(k) != v:
             errors.append(f"BoardConfig.mk {k}={board.get(k)!r} != {v!r}")
 
+    if not board.get("TW_DEVICE_VERSION"):
+        errors.append("BoardConfig.mk TW_DEVICE_VERSION is empty")
+
     if "BOARD_INCLUDE_RECOVERY_DTBO" in board:
         errors.append(
             "BoardConfig.mk defines BOARD_INCLUDE_RECOVERY_DTBO; Makefile uses ifdef and passes empty --recovery_dtbo"

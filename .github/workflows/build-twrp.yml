@@ -160,13 +160,17 @@ jobs:
           # Also check if libtar/Android.mk + Android.mk match vold's V4-ndk
           grep -n 'keystore2-V\|security\.' bootable/recovery/Android.mk bootable/recovery/libtar/Android.mk || true
 
-          echo "=== Align prebuilt/Android.mk keystore2/keymint NDK versions with android-14.1 ==="
+          echo "=== Align prebuilt/Android.mk keystore2/keymint NDK versions and hwservicemanager path with android-14.1 ==="
           python3 - <<'PY'
           import pathlib
           p = pathlib.Path('bootable/recovery/prebuilt/Android.mk')
           txt = p.read_text()
           new = txt.replace('android.system.keystore2-V1-ndk.so', 'android.system.keystore2-V4-ndk.so')
           new = new.replace('android.hardware.security.keymint-V1-ndk.so', 'android.hardware.security.keymint-V3-ndk.so')
+          hw_old = 'RECOVERY_BINARY_SOURCE_FILES += $(TARGET_OUT_EXECUTABLES)/hwservicemanager'
+          hw_new = 'RECOVERY_BINARY_SOURCE_FILES += $(TARGET_OUT_SYSTEM_EXT_EXECUTABLES)/hwservicemanager'
+          assert hw_old in new or hw_new in new, f'hwservicemanager entry not found in {p}'
+          new = new.replace(hw_old, hw_new)
           anchor = 'RECOVERY_LIBRARY_SOURCE_FILES += $(TARGET_OUT_SHARED_LIBRARIES)/android.hardware.boot@1.2.so'
           extra = (
               anchor
@@ -182,7 +186,7 @@ jobs:
           else:
               print(f"UNCHANGED {p}")
           PY
-          grep -nE 'keystore2-V|keymint-V|libboot_control_client|boot-V1-ndk' bootable/recovery/prebuilt/Android.mk || true
+          grep -nE 'keystore2-V|keymint-V|libboot_control_client|boot-V1-ndk|hwservicemanager' bootable/recovery/prebuilt/Android.mk || true
 
           echo "=== Add missing libvold transitive link libs in libtar/Android.mk and Android.mk ==="
           python3 - <<'PY'
@@ -1060,6 +1064,23 @@ jobs:
               'init.recovery.eqe_decrypt.rc',
               'init.recovery.qcom_decrypt.rc',
               'init.recovery.qcom_decrypt.fbe.rc',
+              'prop.default',
+              'system/bin/recovery',
+              'system/bin/keystore2',
+              'system/bin/hwservicemanager',
+              'system/bin/servicemanager',
+              'system/bin/vndservicemanager',
+              'system/bin/android.hardware.boot@1.2-service',
+              'system/bin/fastbootd',
+              'system/bin/adbd',
+              'system/bin/resetprop',
+              'system/bin/lptools',
+              'system/bin/lpdump',
+              'system/lib64/libtar.so',
+              'system/lib64/libboot_control_client.so',
+              'system/lib64/android.hardware.boot-V1-ndk.so',
+              'system/lib64/android.system.keystore2-V4-ndk.so',
+              'system/lib64/android.hardware.security.keymint-V3-ndk.so',
               'vendor/bin/hw/android.hardware.gatekeeper@1.0-service-qti',
               'vendor/bin/hw/android.hardware.security.keymint-service-qti',
               'vendor/bin/hw/android.hardware.health-service.qti',
@@ -1104,15 +1125,35 @@ jobs:
           assert 'start keymint-qti' in qdec, "start keymint-qti missing from init.recovery.qcom_decrypt.rc"
           assert 'init.recovery.services.qcom_decrypt.rc' not in qdec, "Stale import still present in init.recovery.qcom_decrypt.rc"
 
+          # Verify build name AK-47 is compiled into recovery binary and anti-rollback props are in prop.default
+          assert b'3.7.1_14-AK-47' in entries['system/bin/recovery'][1], "Expected build version 3.7.1_14-AK-47 in system/bin/recovery"
+          prop_def = entries['prop.default'][1].decode('utf-8', 'replace')
+          assert 'ro.build.version.release=99.87.36' in prop_def, "ro.build.version.release=99.87.36 missing in prop.default"
+          assert 'ro.build.version.security_patch=2099-12-31' in prop_def, "ro.build.version.security_patch=2099-12-31 missing in prop.default"
+          assert 'ro.vendor.build.security_patch=2099-12-31' in prop_def, "ro.vendor.build.security_patch=2099-12-31 missing in prop.default"
+
           # Non-fatal audit of NEEDED shared libraries for vendor and core recovery ELFs
           print("=== Non-fatal NEEDED library audit ===")
           avail = set()
           for k in entries:
               if k.endswith('.so'):
                   avail.add(os.path.basename(k))
+          core_recovery_elfs = {
+              'system/bin/recovery',
+              'system/bin/keystore2',
+              'system/bin/hwservicemanager',
+              'system/bin/servicemanager',
+              'system/bin/vndservicemanager',
+              'system/bin/android.hardware.boot@1.2-service',
+              'system/bin/fastbootd',
+              'system/bin/adbd',
+              'system/bin/lptools',
+              'system/bin/lpdump',
+              'system/lib64/libtar.so',
+          }
           targets = sorted(
               k for k in entries
-              if (k.startswith('vendor/bin/') or k in ('system/bin/recovery', 'system/lib64/libtar.so'))
+              if (k.startswith('vendor/bin/') or k in core_recovery_elfs)
               and entries[k][1][:4] == b'\x7fELF'
           )
           for bin_path in targets:
@@ -1145,7 +1186,7 @@ jobs:
       - name: Upload recovery.img artifact
         uses: actions/upload-artifact@v4
         with:
-          name: twrp-14.1-eqe-recovery
+          name: twrp-14.1-eqe-AK-47
           path: |
             out-artifacts/recovery.img
             out-artifacts/recovery.img.sha256
@@ -1154,13 +1195,14 @@ jobs:
       - name: Publish prerelease
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: twrp-14.1-${{ github.run_number }}
-          name: TWRP 14.1 eqe (build ${{ github.run_number }})
+          tag_name: AK-47-${{ github.run_number }}
+          name: AK-47 (TWRP 14.1 eqe build ${{ github.run_number }})
           prerelease: true
           generate_release_notes: false
           body: |
-            Automated **TWRP 14.1** recovery build for **Motorola Edge 50 Pro (`eqe`)**.
+            Automated **TWRP 14.1 (`AK-47`)** recovery build for **Motorola Edge 50 Pro (`eqe`)**.
 
+            - Build name: `AK-47` (`3.7.1_14-AK-47`)
             - Commit: `${{ github.sha }}`
             - Manifest: `minimal-manifest-twrp/platform_manifest_twrp_aosp` (`twrp-14.1`)
             - CI checks: GKI header v4 (`kernel_sz=0`), size `<= 128 MiB`, LZ4 ramdisk contents, executable permissions, `my_product` fstab entry, patched `prepdecrypt.sh`, and `start keymint-qti`.
