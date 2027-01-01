@@ -359,7 +359,12 @@ def check_scripts_and_rc(errors: list[str]) -> None:
         errors.append("init.recovery.qcom.rc missing /system/bin/bootstrap/linker64 symlink setup")
     if qcom_rc.find("panel_event_notifier.ko") < 0 or qcom_rc.find("panel_event_notifier.ko") > qcom_rc.find("goodix_brl_mmi.ko"):
         errors.append("init.recovery.qcom.rc must insmod panel_event_notifier.ko before goodix_brl_mmi.ko")
-    for req_etc in ("system/etc/vintf/manifest.xml", "system/etc/task_profiles.json", "vendor_dlkm/lib/modules/panel_event_notifier.ko"):
+    for req_etc in (
+        "system/etc/vintf/manifest.xml",
+        "system/etc/task_profiles.json",
+        "vendor/etc/vintf/manifest/android.hardware.boot@1.2.xml",
+        "vendor_dlkm/lib/modules/panel_event_notifier.ko",
+    ):
         if not (RECOVERY_ROOT / req_etc).is_file():
             errors.append(f"Missing required recovery/root file: {req_etc}")
 

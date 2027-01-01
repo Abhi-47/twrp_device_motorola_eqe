@@ -261,6 +261,13 @@ jobs:
           pm = pathlib.Path('bootable/recovery/partitionmanager.cpp')
           replace_once(
               pm,
+              'if (android::vold::fscrypt_mount_metadata_encrypted(Decrypt_Data->Actual_Block_Device, Decrypt_Data->Mount_Point, false, false, Decrypt_Data->Current_File_System, TWFunc::Path_Exists(additional_fstab) ? additional_fstab : "")) {',
+              'android::base::WaitForProperty("init.svc.keymint-qti", "running", std::chrono::seconds(15));\n'
+              '\t\t\tif (android::vold::fscrypt_mount_metadata_encrypted(Decrypt_Data->Actual_Block_Device, Decrypt_Data->Mount_Point, false, false, Decrypt_Data->Current_File_System, "", TWFunc::Path_Exists(additional_fstab) ? additional_fstab : "")) {',
+              'fix fscrypt_mount_metadata_encrypted zoned_device arg and wait for keymint-qti',
+          )
+          replace_once(
+              pm,
               dedent4("""\
               \t\t} else {
               \t\t\tLOGINFO("FBE setup failed. Trying FDE...\\n");
@@ -1301,6 +1308,7 @@ jobs:
               'system/bin/eqe_touch_usb.sh',
               'system/etc/vintf/manifest.xml',
               'system/etc/task_profiles.json',
+              'vendor/etc/vintf/manifest/android.hardware.boot@1.2.xml',
               'vendor_dlkm/lib/modules/panel_event_notifier.ko',
               'vendor_dlkm/lib/modules/goodix_brl_mmi.ko',
               'system/etc/recovery.fstab',
