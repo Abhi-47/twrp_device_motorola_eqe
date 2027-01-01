@@ -1092,7 +1092,7 @@ jobs:
           replace_once(getp, textwrap.dedent(old_getp), textwrap.dedent(new_getp), 'fscrypt_policy union')
           PY
 
-          echo "=== Bake bootstrap/linker64 symlink, fix logd ro.logd.kernel crash, and mirror MetadataCrypt errors to /tmp/vold_meta.log ==="
+          echo "=== Bake bootstrap/linker64 symlink and fix logd ro.logd.kernel crash ==="
           mkdir -p "$RUNNER_TEMP/twrp/device/motorola/eqe/recovery/root/system/bin/bootstrap"
           ln -sf /system/bin/linker64 "$RUNNER_TEMP/twrp/device/motorola/eqe/recovery/root/system/bin/bootstrap/linker64"
           python3 - <<'PY'
@@ -1107,52 +1107,6 @@ jobs:
                   print("PATCHED system/logging/logd/main.cpp: skip duplicate ro.logd.kernel set")
               else:
                   print("INFO system/logging/logd/main.cpp: ro.logd.kernel SetProperty pattern not found")
-
-          meta = pathlib.Path('system/vold/MetadataCrypt.cpp')
-          if meta.is_file():
-              txt = meta.read_text()
-              marker = 'EQE_VOLD_META_LOG'
-              if marker not in txt:
-                  helper = (
-                      '#include <stdio.h>\n'
-                      '__attribute__((unused)) static void EQE_VOLD_META_LOG(const char* msg) {\n'
-                      '    FILE* fp = fopen("/tmp/vold_meta.log", "a");\n'
-                      '    if (fp) { fprintf(fp, "%s\\n", msg); fclose(fp); }\n'
-                      '}\n'
-                  )
-                  lines = txt.splitlines(keepends=True)
-                  targets = (
-                      'read_key failed in mountFstab',
-                      'create_crypto_blk_dev failed in mountFstab',
-                      'Failed to get ephemeral wrapped key',
-                      'Failed to get metadata_key_dir',
-                      'Could not create default-key device ',
-                      'Failed to populate default-key device ',
-                      'Failed to wait for default-key device ',
-                      'metadata_encryption options cannot be set in legacy mode',
-                      'Unknown options_format_version: ',
-                  )
-                  patched = 0
-                  prev_nonempty = ''
-                  out_lines = []
-                  for line in lines:
-                      stripped = line.lstrip()
-                      indent = line[:len(line) - len(stripped)]
-                      if stripped.startswith('LOG(ERROR) << "') and (not prev_nonempty or prev_nonempty[-1] in ';{}:'):
-                          matched_msg = next((m for m in targets if f'LOG(ERROR) << "{m}"' in stripped), None)
-                          if matched_msg:
-                              out_lines.append(f'{indent}EQE_VOLD_META_LOG("{matched_msg}");\n')
-                              patched += 1
-                              print(f"PATCHED MetadataCrypt line: {matched_msg}")
-                      out_lines.append(line)
-                      s = line.strip()
-                      if s:
-                          prev_nonempty = s
-                  if patched:
-                      meta.write_text(helper + ''.join(out_lines))
-                      print(f"PATCHED system/vold/MetadataCrypt.cpp: {patched} error hooks -> /tmp/vold_meta.log")
-                  else:
-                      print("INFO system/vold/MetadataCrypt.cpp: no safe LOG(ERROR) hooks matched")
           PY
 
       - name: Build recoveryimage

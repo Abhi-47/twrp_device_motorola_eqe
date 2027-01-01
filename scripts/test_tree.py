@@ -155,6 +155,8 @@ def check_makefiles(errors: list[str]) -> tuple[dict[str, str], dict[str, str]]:
         errors.append(f"BoardConfig.mk TW_FRAMERATE={board.get('TW_FRAMERATE')!r} != '144'")
     if not board.get("TW_CUSTOM_CPU_TEMP_PATH"):
         errors.append("BoardConfig.mk missing TW_CUSTOM_CPU_TEMP_PATH")
+    if board.get("TW_NO_HAPTICS") != "true":
+        errors.append(f"BoardConfig.mk TW_NO_HAPTICS={board.get('TW_NO_HAPTICS')!r} != 'true'")
     if "--os_version" not in board.get("BOARD_MKBOOTIMG_ARGS", ""):
         errors.append("BoardConfig.mk BOARD_MKBOOTIMG_ARGS missing --os_version")
 
