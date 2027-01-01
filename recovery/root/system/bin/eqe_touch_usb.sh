@@ -20,7 +20,6 @@ UDC="$(ls /sys/class/udc 2>/dev/null | head -n1)"
 echo "UDC=$UDC ffs.ready=$(getprop sys.usb.ffs.ready) config=$(getprop sys.usb.config) state=$(getprop sys.usb.state)" >> "$LOG"
 if [ -n "$UDC" ]; then
     setprop sys.usb.controller "$UDC"
-    echo peripheral > /sys/bus/platform/devices/a600000.ssusb/mode 2>/dev/null || true
     if [ "$(cat /config/usb_gadget/g1/UDC 2>/dev/null)" != "$UDC" ]; then
         setprop sys.usb.config adb
         start adbd
