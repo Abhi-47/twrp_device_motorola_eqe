@@ -1085,6 +1085,69 @@ jobs:
           replace_once(getp, textwrap.dedent(old_getp), textwrap.dedent(new_getp), 'fscrypt_policy union')
           PY
 
+          echo "=== Bake bootstrap/linker64 symlink, fix logd ro.logd.kernel crash, and mirror MetadataCrypt errors to /tmp/vold_meta.log ==="
+          mkdir -p "$RUNNER_TEMP/twrp/device/motorola/eqe/recovery/root/system/bin/bootstrap"
+          ln -sf /system/bin/linker64 "$RUNNER_TEMP/twrp/device/motorola/eqe/recovery/root/system/bin/bootstrap/linker64"
+          python3 - <<'PY'
+          import pathlib
+
+          logd_main = pathlib.Path('system/logging/logd/main.cpp')
+          if logd_main.is_file():
+              txt = logd_main.read_text()
+              needle = 'SetProperty("ro.logd.kernel", "true");'
+              if needle in txt:
+                  logd_main.write_text(txt.replace(needle, 'if (android::base::GetProperty("ro.logd.kernel", "").empty()) { SetProperty("ro.logd.kernel", "true"); }'))
+                  print("PATCHED system/logging/logd/main.cpp: skip duplicate ro.logd.kernel set")
+              else:
+                  print("INFO system/logging/logd/main.cpp: ro.logd.kernel SetProperty pattern not found")
+
+          meta = pathlib.Path('system/vold/MetadataCrypt.cpp')
+          if meta.is_file():
+              txt = meta.read_text()
+              marker = 'EQE_VOLD_META_LOG'
+              if marker not in txt:
+                  helper = (
+                      '#include <stdio.h>\n'
+                      '__attribute__((unused)) static void EQE_VOLD_META_LOG(const char* msg) {\n'
+                      '    FILE* fp = fopen("/tmp/vold_meta.log", "a");\n'
+                      '    if (fp) { fprintf(fp, "%s\\n", msg); fclose(fp); }\n'
+                      '}\n'
+                  )
+                  lines = txt.splitlines(keepends=True)
+                  targets = (
+                      'read_key failed in mountFstab',
+                      'create_crypto_blk_dev failed in mountFstab',
+                      'Failed to get ephemeral wrapped key',
+                      'Failed to get metadata_key_dir',
+                      'Could not create default-key device ',
+                      'Failed to populate default-key device ',
+                      'Failed to wait for default-key device ',
+                      'metadata_encryption options cannot be set in legacy mode',
+                      'Unknown options_format_version: ',
+                  )
+                  patched = 0
+                  prev_nonempty = ''
+                  out_lines = []
+                  for line in lines:
+                      stripped = line.lstrip()
+                      indent = line[:len(line) - len(stripped)]
+                      if stripped.startswith('LOG(ERROR) << "') and (not prev_nonempty or prev_nonempty[-1] in ';{}:'):
+                          matched_msg = next((m for m in targets if f'LOG(ERROR) << "{m}"' in stripped), None)
+                          if matched_msg:
+                              out_lines.append(f'{indent}EQE_VOLD_META_LOG("{matched_msg}");\n')
+                              patched += 1
+                              print(f"PATCHED MetadataCrypt line: {matched_msg}")
+                      out_lines.append(line)
+                      s = line.strip()
+                      if s:
+                          prev_nonempty = s
+                  if patched:
+                      meta.write_text(helper + ''.join(out_lines))
+                      print(f"PATCHED system/vold/MetadataCrypt.cpp: {patched} error hooks -> /tmp/vold_meta.log")
+                  else:
+                      print("INFO system/vold/MetadataCrypt.cpp: no safe LOG(ERROR) hooks matched")
+          PY
+
       - name: Build recoveryimage
         run: |
           cd "$RUNNER_TEMP/twrp"
@@ -1177,6 +1240,8 @@ jobs:
           assert hdr_ver == 4, f"Expected header v4, got {hdr_ver}"
           assert kernel_sz == 0, f"Expected kernel_sz=0 (ramdisk-only GKI), got {kernel_sz}"
           assert ramdisk_sz > 0, "ramdisk_sz is 0!"
+          assert os_ver_str == '99.87.36', f"Expected os_ver=99.87.36, got {os_ver_str}"
+          assert patch_lvl == '2099-12', f"Expected patch=2099-12, got {patch_lvl}"
 
           page = 4096
           rd_off = ((hdr_sz + page - 1) // page) * page
@@ -1232,6 +1297,11 @@ jobs:
               'vendor/bin/runatboot.sh',
               'vendor/lib64/hw/android.hardware.boot@1.0-impl-1.2-qti.so',
               'vendor/lib64/libboot_control_qti.so',
+              'system/bin/bootstrap/linker64',
+              'system/bin/eqe_touch_usb.sh',
+              'system/etc/vintf/manifest.xml',
+              'system/etc/task_profiles.json',
+              'vendor_dlkm/lib/modules/panel_event_notifier.ko',
               'vendor_dlkm/lib/modules/goodix_brl_mmi.ko',
               'system/etc/recovery.fstab',
               'system/etc/twrp.flags',
@@ -1246,6 +1316,7 @@ jobs:
               'vendor/bin/weaver-aidl-probe',
               'vendor/bin/qseecomd',
               'vendor/bin/runatboot.sh',
+              'system/bin/eqe_touch_usb.sh',
               'system/bin/prepdecrypt.sh',
               'system/bin/set_permissive.sh',
           ]
@@ -1286,13 +1357,35 @@ jobs:
           assert 'ro.build.version.security_patch=2099-12-31' in prop_def, "ro.build.version.security_patch=2099-12-31 missing in prop.default"
           assert 'ro.vendor.build.security_patch=2099-12-31' in prop_def, "ro.vendor.build.security_patch=2099-12-31 missing in prop.default"
 
-          # Non-fatal audit of NEEDED shared libraries for vendor and core recovery ELFs
-          print("=== Non-fatal NEEDED library audit ===")
-          avail = set()
-          for k in entries:
-              if k.endswith('.so'):
-                  avail.add(os.path.basename(k))
-          core_recovery_elfs = {
+          # Recursive DT_NEEDED audit: HARD FAIL on missing transitive libs for critical recovery/crypto ELFs
+          print("=== Recursive NEEDED library audit ===")
+          lib_map = {}
+          for k, (_m, _b) in entries.items():
+              if k.endswith('.so') and 'lib64/' in k:
+                  lib_map.setdefault(os.path.basename(k), (k, _b))
+
+          def read_needed(buf):
+              with tempfile.NamedTemporaryFile(delete=False) as tf:
+                  tf.write(buf)
+                  tname = tf.name
+              try:
+                  out = subprocess.run(['readelf', '-d', tname], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
+                  return [
+                      line.split('[', 1)[1].split(']', 1)[0]
+                      for line in out.splitlines()
+                      if '(NEEDED)' in line and '[' in line and ']' in line
+                  ]
+              finally:
+                  os.unlink(tname)
+
+          needed_cache = {}
+          def get_needed(key, buf):
+              if key not in needed_cache:
+                  needed_cache[key] = read_needed(buf)
+              return needed_cache[key]
+
+          critical_elfs = [
+              'system/bin/init',
               'system/bin/recovery',
               'system/bin/keystore2',
               'system/bin/hwservicemanager',
@@ -1300,34 +1393,42 @@ jobs:
               'system/bin/vndservicemanager',
               'system/bin/android.hardware.boot@1.2-service',
               'system/bin/fastbootd',
+              'system/bin/bootctl',
               'system/bin/adbd',
               'system/bin/lptools',
               'system/bin/lpdump',
               'system/lib64/libtar.so',
-          }
-          targets = sorted(
-              k for k in entries
-              if (k.startswith('vendor/bin/') or k in core_recovery_elfs)
-              and entries[k][1][:4] == b'\x7fELF'
-          )
-          for bin_path in targets:
-              with tempfile.NamedTemporaryFile(delete=False) as tf:
-                  tf.write(entries[bin_path][1])
-                  tname = tf.name
-              try:
-                  out = subprocess.run(['readelf', '-d', tname], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
-                  needed = []
-                  for line in out.splitlines():
-                      if '(NEEDED)' in line and '[' in line and ']' in line:
-                          lib = line.split('[', 1)[1].split(']', 1)[0]
-                          if lib not in avail:
-                              needed.append(lib)
-                  if needed:
-                      print(f"WARN {bin_path}: missing from ramdisk: {needed}")
-                  else:
-                      print(f"OK   {bin_path}")
-              finally:
-                  os.unlink(tname)
+              'vendor/bin/qseecomd',
+              'vendor/bin/ssgtzd',
+              'vendor/bin/weaver-aidl-probe',
+              'vendor/bin/hw/android.hardware.gatekeeper@1.0-service-qti',
+              'vendor/bin/hw/android.hardware.security.keymint-service-qti',
+              'vendor/bin/hw/android.hardware.health-service.qti',
+              'vendor/bin/hw/vendor.qti.esepowermanager@1.1-service',
+          ]
+          fatal_missing = {}
+          for bin_path in critical_elfs:
+              if bin_path not in entries or entries[bin_path][1][:4] != b'\x7fELF':
+                  continue
+              seen = set()
+              stack = [(bin_path, entries[bin_path][1])]
+              miss = set()
+              while stack:
+                  cur, buf = stack.pop()
+                  if cur in seen:
+                      continue
+                  seen.add(cur)
+                  for lib in get_needed(cur, buf):
+                      if lib in lib_map:
+                          stack.append(lib_map[lib])
+                      else:
+                          miss.add(f"{lib} (via {cur})")
+              if miss:
+                  fatal_missing[bin_path] = sorted(miss)
+                  print(f"FAIL {bin_path}: missing transitive libs: {sorted(miss)}")
+              else:
+                  print(f"OK   {bin_path}")
+          assert not fatal_missing, f"Missing transitive shared libraries in ramdisk: {fatal_missing}"
 
           print("ALL RECOVERY IMAGE CHECKS PASSED")
           PY

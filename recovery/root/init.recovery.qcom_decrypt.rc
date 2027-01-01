@@ -17,7 +17,6 @@ on property:ro.crypto.state=encrypted && property:ro.boot.dynamic_partitions=tru
 # && property:hwservicemanager.ready=true is for Oreo+ build trees
 # hwservicemanager doesn't exist in older trees
 on property:crypto.ready=1 && property:hwservicemanager.ready=true
-    start qseecomd
     start keymint-qti
 
 on property:sys.listeners.registered=true && property:keymaster_ver=3.0

@@ -56,7 +56,7 @@ PRODUCT_BUILD_RECOVERY_IMAGE := true
 # Recovery fstab
 TARGET_RECOVERY_FSTAB := $(LOCAL_PATH)/recovery/root/system/etc/recovery.fstab
 
-# Extra libraries needed by eqe crypto / touch / health HALs
+# Extra libraries needed by eqe crypto / touch / health HALs (including transitive recovery & keystore2 deps)
 TARGET_RECOVERY_DEVICE_MODULES += \
     libexpat \
     libion \
@@ -66,4 +66,14 @@ TARGET_RECOVERY_DEVICE_MODULES += \
     libhwbinder \
     libvintf \
     libkeymaster4support \
-    android.hardware.vibrator-V2-ndk
+    android.hardware.vibrator-V2-ndk \
+    android.system.suspend-V1-ndk \
+    android.hardware.security.rkp-V3-ndk \
+    android.hardware.confirmationui-V1-ndk \
+    android.security.aaid_aidl-cpp
+
+RECOVERY_LIBRARY_SOURCE_FILES += \
+    $(TARGET_OUT_SHARED_LIBRARIES)/android.system.suspend-V1-ndk.so \
+    $(TARGET_OUT_SHARED_LIBRARIES)/android.hardware.security.rkp-V3-ndk.so \
+    $(TARGET_OUT_SHARED_LIBRARIES)/android.hardware.confirmationui-V1-ndk.so \
+    $(TARGET_OUT_SHARED_LIBRARIES)/android.security.aaid_aidl-cpp.so

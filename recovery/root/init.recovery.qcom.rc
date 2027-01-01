@@ -30,10 +30,17 @@ import /init.recovery.eqe_decrypt.rc
 
 on early-init
     start set_permissive
+    # Android 14 servicemanager & hwservicemanager use PT_INTERP /system/bin/bootstrap/linker64
+    mkdir /system/bin/bootstrap 0755 root root
+    symlink /system/bin/linker64 /system/bin/bootstrap/linker64
+    # Point boot@1.2-service at the prebuilt eqe QTI bootctl impl
+    mkdir /system/lib64/hw 0755 root root
+    symlink /vendor/lib64/hw/android.hardware.boot@1.0-impl-1.2-qti.so /system/lib64/hw/android.hardware.boot@1.0-impl-1.2.so
 
 on init
     setprop prepdecrypt.setpatch true
     mount /vendor_dlkm
+    insmod /vendor_dlkm/lib/modules/panel_event_notifier.ko
     insmod /vendor_dlkm/lib/modules/msm_drm.ko
     insmod /vendor_dlkm/lib/modules/mmi_annotate.ko
     insmod /vendor_dlkm/lib/modules/mmi_info.ko
@@ -52,6 +59,7 @@ on fs
 
 on property:init.svc.fastbootd=running
     # Load prebuild kernel modules in fastboot mode
+    insmod /vendor_dlkm/lib/modules/panel_event_notifier.ko
     insmod /vendor_dlkm/lib/modules/msm_drm.ko
     insmod /vendor_dlkm/lib/modules/mmi_annotate.ko
     insmod /vendor_dlkm/lib/modules/mmi_info.ko
@@ -76,22 +84,26 @@ on property:init.svc.fastbootd=running
     insmod /vendor_dlkm/lib/modules/st21nfc.ko
     setprop twrp.modules.loaded true
 
-on post-fs && property:init.svc.fastbootd=stopped
-    # Trigger loading kernel modules in normal mode
-    setprop twrp.modules.loaded true
-
 on property:twrp.modules.loaded=true
     # Load kernel modules and ADSP firmware for PMIC
-    wait /sys/kernel/boot_adsp/boot
+    wait /sys/kernel/boot_adsp/boot 5
     start runatboot
 
-on post-fs
+on boot
+    # Normal recovery boot leaves init.svc.fastbootd empty (not "stopped"), so trigger module load here
+    setprop twrp.modules.loaded true
+    start eqe_touch_usb
+    start vendor.health-default
     start boot-hal-1-2
 
-on boot
-    start vendor.health-default
-
 service set_permissive /system/bin/set_permissive.sh
+    user root
+    group root
+    disabled
+    oneshot
+    seclabel u:r:recovery:s0
+
+service eqe_touch_usb /system/bin/eqe_touch_usb.sh
     user root
     group root
     disabled

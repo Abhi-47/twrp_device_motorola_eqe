@@ -147,8 +147,16 @@ def check_makefiles(errors: list[str]) -> tuple[dict[str, str], dict[str, str]]:
         if board.get(k) != v:
             errors.append(f"BoardConfig.mk {k}={board.get(k)!r} != {v!r}")
 
-    if not board.get("TW_DEVICE_VERSION"):
+    if "TW_DEVICE_VERSION" not in board or not board.get("TW_DEVICE_VERSION"):
         errors.append("BoardConfig.mk TW_DEVICE_VERSION is empty")
+    if board.get("TW_MAX_BRIGHTNESS") != "16128":
+        errors.append(f"BoardConfig.mk TW_MAX_BRIGHTNESS={board.get('TW_MAX_BRIGHTNESS')!r} != '16128'")
+    if board.get("TW_FRAMERATE") != "144":
+        errors.append(f"BoardConfig.mk TW_FRAMERATE={board.get('TW_FRAMERATE')!r} != '144'")
+    if not board.get("TW_CUSTOM_CPU_TEMP_PATH"):
+        errors.append("BoardConfig.mk missing TW_CUSTOM_CPU_TEMP_PATH")
+    if "--os_version" not in board.get("BOARD_MKBOOTIMG_ARGS", ""):
+        errors.append("BoardConfig.mk BOARD_MKBOOTIMG_ARGS missing --os_version")
 
     if "BOARD_INCLUDE_RECOVERY_DTBO" in board:
         errors.append(
@@ -346,6 +354,14 @@ def check_scripts_and_rc(errors: list[str]) -> None:
         errors.append("init.recovery.qcom_decrypt.rc missing 'start keymint-qti'")
     if "init.recovery.services.qcom_decrypt.rc" in qdec:
         errors.append("init.recovery.qcom_decrypt.rc still imports stale init.recovery.services.qcom_decrypt.rc")
+    qcom_rc = (RECOVERY_ROOT / "init.recovery.qcom.rc").read_text()
+    if "bootstrap/linker64" not in qcom_rc:
+        errors.append("init.recovery.qcom.rc missing /system/bin/bootstrap/linker64 symlink setup")
+    if qcom_rc.find("panel_event_notifier.ko") < 0 or qcom_rc.find("panel_event_notifier.ko") > qcom_rc.find("goodix_brl_mmi.ko"):
+        errors.append("init.recovery.qcom.rc must insmod panel_event_notifier.ko before goodix_brl_mmi.ko")
+    for req_etc in ("system/etc/vintf/manifest.xml", "system/etc/task_profiles.json", "vendor_dlkm/lib/modules/panel_event_notifier.ko"):
+        if not (RECOVERY_ROOT / req_etc).is_file():
+            errors.append(f"Missing required recovery/root file: {req_etc}")
 
     # Parse .rc files
     defined_services: set[str] = set()
